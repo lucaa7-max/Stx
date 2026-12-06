@@ -61,6 +61,10 @@ def current_season(today=None):
     return today.year if today.month >= 7 else today.year - 1
 
 
+class Rejected(RuntimeError):
+    """ESPN ha rifiutato la richiesta (errore 4xx): ripeterla uguale non serve."""
+
+
 def _get(path, **params):
     err = None
     for i in range(3):
@@ -68,9 +72,14 @@ def _get(path, **params):
             r = _S.get(f"{BASE}/{path}", params=params, timeout=25)
             if r.status_code in (429, 500, 502, 503, 504):
                 err = RuntimeError(f"ESPN HTTP {r.status_code}")
+            elif 400 <= r.status_code < 500:
+                q = "&".join(f"{k}={v}" for k, v in params.items())
+                raise Rejected(f"HTTP {r.status_code} {path.split('/')[-1]}?{q} {str(r.text)[:50]!r}")
             else:
                 r.raise_for_status()
                 return r.json()
+        except Rejected:
+            raise
         except requests.RequestException as e:
             err = e
         time.sleep(2 * (i + 1))
@@ -86,10 +95,43 @@ def _goals(v):
         return None
 
 
+# ESPN non documenta lo scoreboard: si prova prima un intervallo di date con limite alto,
+# poi con limite basso, infine un giorno alla volta (il formato più semplice e più sicuro).
+# Quando ESPN risponde con un errore 4xx si passa al formato dopo e si ricorda la scelta.
+_LIMITS = (1000, 100)
+_MODE = {"i": 0}
+
+
+def _by_day(slug, d1, d2):
+    days = [d1 + dt.timedelta(days=k) for k in range((d2 - d1).days + 1)]
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        res = list(ex.map(lambda d: _get(f"{slug}/scoreboard", dates=f"{d:%Y%m%d}"), days))
+    return [e for j in res for e in j.get("events", [])]
+
+
+def _raw_events(slug, d1, d2):
+    while _MODE["i"] < len(_LIMITS):
+        lim = _LIMITS[_MODE["i"]]
+        try:
+            ev = _get(f"{slug}/scoreboard", dates=f"{d1:%Y%m%d}-{d2:%Y%m%d}", limit=lim).get("events", [])
+        except Rejected:
+            _MODE["i"] += 1
+            continue
+        # risposta piena fino al limite: forse troncata, meglio rifare giorno per giorno
+        return ev if len(ev) < lim or d1 == d2 else _by_day(slug, d1, d2)
+    return _by_day(slug, d1, d2)
+
+
+def mode_text():
+    return f"intervallo di date, limite {_LIMITS[_MODE['i']]}" if _MODE["i"] < len(_LIMITS) else "un giorno alla volta"
+
+
 def events(slug, d1, d2):
-    j = _get(f"{slug}/scoreboard", dates=f"{d1:%Y%m%d}-{d2:%Y%m%d}", limit=500)
-    out = []
-    for e in j.get("events", []):
+    out, ids = [], set()
+    for e in _raw_events(slug, d1, d2):
+        if str(e.get("id")) in ids:
+            continue
+        ids.add(str(e.get("id")))
         try:
             c = e["competitions"][0]
             h = next(x for x in c["competitors"] if x["homeAway"] == "home")
@@ -167,6 +209,7 @@ def load_store():
     s.setdefault("matches", {})
     s.setdefault("closed", [])
     s.setdefault("last_ok", None)
+    s.setdefault("listed", {})   # stagione -> ultimo giorno già elencato (si riparte da lì, non da luglio)
     if s.get("schema") != SCHEMA:
         # archivio della versione precedente (senza parate e gol): le partite restano visibili,
         # ma vengono riscaricate in più giri per aggiungere i dati mancanti
@@ -189,7 +232,7 @@ def save_store(s):
     tmp = STORE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write('{"schema":' + str(SCHEMA) + ',"closed":' + json.dumps(sorted(s["closed"])) + ',"last_ok":' + json.dumps(s.get("last_ok"))
-                + ',"matches":{\n')
+                + ',"listed":' + json.dumps(s.get("listed", {}), sort_keys=True) + ',"matches":{\n')
         f.write(_lines(sorted(s["matches"].items())))
         f.write("\n}}\n")
     os.replace(tmp, STORE)
@@ -204,11 +247,15 @@ def sync_season(store, slug, year, deadline, log):
         return 0, [], set()
     # 1) elenco partite (tutto o niente: se un mese fallisce non si salva nulla di parziale)
     found, d, end = {}, dt.date(year, 7, 1), min(dt.date(year + 1, 6, 30), today)
+    last = (store.get("listed") or {}).get(tag)
+    if last:   # già elencata fino a quel giorno: si riparte 10 giorni prima (per le partite finite dopo)
+        d = max(d, dt.date.fromisoformat(last) - dt.timedelta(days=10))
     while d <= end:
         d2 = min((d.replace(day=1) + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1), end)
         for e in events(slug, d, d2):
             found[e["id"]] = e
         d = d2 + dt.timedelta(days=1)
+    store.setdefault("listed", {})[tag] = end.isoformat()
     for e in found.values():
         if e["state"] != "post" or not e["completed"]:
             continue
@@ -342,6 +389,7 @@ def main():
         store["last_ok"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     save_store(store)
     doc = export(store, fx, errors, new)
+    log(f"Formato date ESPN: {mode_text()}")
     log(f"Fatto in {time.time() - t0:.0f}s: {new} partite nuove, {len(errors)} avvisi")
     for e in errors:
         log("  AVVISO: " + e)
