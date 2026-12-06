@@ -328,7 +328,7 @@ def export(store, fx, errors, new):
     comps = {}
     for name, slug in COMPETITIONS.items():
         rows = sorted((r for r in store["matches"].values() if r["slug"] == slug and r["got"] == 1
-                       and not r.get("et") and r["season"] >= year - 1), key=lambda r: r["date"])
+                       and not r.get("et") and r["season"] >= year - (2 if name in CUPS else 1)), key=lambda r: r["date"])
         teams = sorted({r["home"] for r in rows} | {r["away"] for r in rows})
         refs = sorted({r["ref"] for r in rows if r.get("ref")})
         ti, ri = {t: i for i, t in enumerate(teams)}, {x: i for i, x in enumerate(refs)}
@@ -366,7 +366,7 @@ def main():
     hard = 0  # problemi veri (rete, ESPN, tempo scaduto); le "note" non contano
     log(f"Archivio: {len(store['matches'])} partite")
     for name, slug in COMPETITIONS.items():
-        for y in (year, year - 1):
+        for y in ((year, year - 1, year - 2) if name in CUPS else (year, year - 1)):   # coppe: una stagione in più, hanno poche partite per squadra
             try:
                 n, errs, seen = sync_season(store, slug, y, deadline, log)
                 new += n

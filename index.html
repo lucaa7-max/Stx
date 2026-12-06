@@ -35,6 +35,9 @@ small{font-size:12px;color:var(--mut)}
 .chips::-webkit-scrollbar{display:none}
 .chip{flex:0 0 auto;height:38px;padding:0 14px;border-radius:19px;border:1px solid var(--line);background:var(--card);color:var(--txt);font-size:14px}
 .chip.on{background:var(--acc);border-color:var(--acc);color:#04101f;font-weight:600}
+.chip .r{font-weight:700}.chip .r.ok{color:var(--good)}.chip .r.no{color:var(--bad)}.chip.on .r.ok{color:#05512f}.chip.on .r.no{color:#7a1010}
+.rel{display:block;width:100%;text-align:left;border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:0 0 10px;background:var(--card);color:var(--txt);font-size:13px;line-height:1.4}
+.rel.ok{border-color:var(--good)}.rel.no,.rel.nd{border-color:var(--warn)}.rel small{color:var(--mut)}
 .seg{display:flex;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:0 0 10px}
 .seg button{flex:1;height:40px;border:0;background:var(--card);color:var(--txt);font-size:14px}
 .seg button.on{background:var(--acc);color:#04101f;font-weight:600}
@@ -292,13 +295,36 @@ function getFit(mk) {
   const cc = C(), key = mk + "|" + halfNow();
   if (!cc.fits.has(key)) {
     const f = fit(cc.rows, mk, halfNow(), cc.c.cup);
-    if (f) { const b = backtest(cc.rows, mk, halfNow(), cc.c.cup); f.beta = b ? b.beta : 1; }   // livello corretto solo con prove sul passato
+    if (f) { const b = backtest(cc.rows, mk, halfNow(), cc.c.cup); f.beta = b ? b.beta : 1; f.bt = b; }   // livello corretto solo con prove sul passato; il verdetto serve ai badge
     cc.fits.set(key, f);
   }
   return cc.fits.get(key);
 }
 const empty = msg => `<div class="card warn">${msg}</div>`;
-const chips = act => `<div class="chips">${C().avail.map(i => `<button class="chip${i === S.mk ? " on" : ""}" data-act="${act}" data-v="${i}">${MKT[i]}</button>`).join("")}</div>`;
+// verdetto del backtest per un mercato (solo se già calcolato: nessun costo extra) -> "ok" | "no" | "nd" | null
+function relOf(mk) {
+  const f = C().fits.get(mk + "|" + halfNow());
+  if (f === undefined) return null;
+  if (!f || !f.bt) return "nd";
+  return btChecks(f.bt).ok ? "ok" : "no";
+}
+const badge = mk => { const r = relOf(mk); return r === "ok" ? '<span class="r ok">✓</span> ' : r === "no" ? '<span class="r no">✗</span> ' : ""; };
+const chipsIn = act => C().avail.map(i => `<button class="chip${i === S.mk ? " on" : ""}" data-act="${act}" data-v="${i}">${badge(i)}${MKT[i]}</button>`).join("");
+const chips = act => `<div class="chips">${chipsIn(act)}</div>`;
+// calcola in sottofondo i verdetti dei mercati mancanti, poi aggiorna i badge (senza toccare il resto della pagina)
+let warmTok = 0;
+function warm() {
+  const tok = ++warmTok, comp = S.comp, cc = C(), todo = cc.avail.filter(mk => relOf(mk) === null);
+  const step = () => {
+    if (tok !== warmTok || comp !== S.comp) return;
+    const mk = todo.shift();
+    if (mk === undefined) return;
+    getFit(mk);
+    document.querySelectorAll(".chips").forEach(el => { const b = el.querySelector("[data-act]"); if (b) el.innerHTML = chipsIn(b.dataset.act); });
+    setTimeout(step, 40);
+  };
+  if (todo.length) setTimeout(step, 80);
+}
 const teamOpts = sel => C().c.teams.map(t => `<option${t === sel ? " selected" : ""}>${esc(t)}</option>`).join("");
 
 // ---------- Partite ----------
@@ -367,17 +393,18 @@ function fillAnalisi() {
   const ref = (S.mk === 2 || S.mk === 4) ? S.ref : "";
   const D = dist(f, home, away, ref);
   const nH = f.rates[home].n, nA = f.rates[away].n;
-  top.innerHTML = `<div class="big"><div><span>${esc(home)}</span><b>${f2(D.muH)}</b></div><div class="t"><span>Totale</span><b>${f2(D.muT)}</b></div><div><span>${esc(away)}</span><b>${f2(D.muA)}</b></div></div>` +
+  top.innerHTML = relBanner(f) + `<div class="big"><div><span>${esc(home)}</span><b>${f2(D.muH)}</b></div><div class="t"><span>Totale</span><b>${f2(D.muT)}</b></div><div><span>${esc(away)}</span><b>${f2(D.muA)}</b></div></div>` +
     `<div class="foot" style="margin:0 0 10px;text-align:left">Partite pesate: ${esc(home)} ${f1(nH)} · ${esc(away)} ${f1(nA)}${Math.min(nH, nA) < 6 ? ' <span class="bad">— poche: stima poco affidabile</span>' : ""}${cc.c.cup ? " · modello per coppe" : ""}</div>`;
   const sc = S.scope, pmf = sc === "T" ? D.pT : sc === "H" ? D.pH : D.pA, mu = sc === "T" ? D.muT : sc === "H" ? D.muH : D.muA;
   const I = S.inp[sc], line = parseNum(I.line) ?? (Math.floor(mu) + 0.5), qo = parseNum(I.qo), qu = parseNum(I.qu);
   const P = overProb(pmf, line), cond = P.over + P.under, intLine = Number.isInteger(line);
+  const vf = !!(f.bt && btChecks(f.bt).ok);   // colori verde/rosso del valore solo se il mercato è verificato
   const row = (name, p, q) => {
     const fair = p > 0 ? cond / p : Infinity;
     const ev = q ? p * q + P.push - 1 : null;
-    return `<tr><td class="l">${name} ${f1(line).replace(",0", "")}</td><td>${pc(p)}</td><td>${fair < 999 ? f2(fair) : "—"}</td><td>${q ? f2(q) : "–"}</td><td class="${ev == null ? "" : ev > 0 ? "good" : "bad"}">${ev == null ? "" : sg(ev * 100) + "%"}</td></tr>`;
+    return `<tr><td class="l">${name} ${f1(line).replace(",0", "")}</td><td>${pc(p)}</td><td>${fair < 999 ? f2(fair) : "—"}</td><td>${q ? f2(q) : "–"}</td><td class="${ev == null ? "" : !vf ? "mut" : ev > 0 ? "good" : "bad"}">${ev == null ? "" : sg(ev * 100) + "%"}</td></tr>`;
   };
-  res.innerHTML = `<div class="card"><table><tr><th class="l">Lato</th><th>Prob.</th><th>Quota giusta</th><th>Quota book</th><th>Valore</th></tr>${row("Over", P.over, qo)}${row("Under", P.under, qu)}${intLine ? `<tr><td class="l">Pari (rimborso)</td><td>${pc(P.push)}</td><td></td><td></td><td></td></tr>` : ""}</table><div class="foot" style="margin:8px 0 0;text-align:left">Valore = prob. × quota − 1: positivo se la quota del book è più alta di quella giusta. Meglio linee .5</div></div>`;
+  res.innerHTML = `<div class="card"><table><tr><th class="l">Lato</th><th>Prob.</th><th>Quota giusta</th><th>Quota book</th><th>Valore</th></tr>${row("Over", P.over, qo)}${row("Under", P.under, qu)}${intLine ? `<tr><td class="l">Pari (rimborso)</td><td>${pc(P.push)}</td><td></td><td></td><td></td></tr>` : ""}</table><div class="foot" style="margin:8px 0 0;text-align:left">Valore = prob. × quota − 1: positivo se la quota del book è più alta di quella giusta. Meglio linee .5${vf ? "" : '<br><span style="color:var(--warn)">Mercato non verificato: valore in grigio, solo indicativo.</span>'}</div></div>`;
   const tbl = team => `<table><tr><th class="l">Data</th><th class="l">Partita</th><th>Fatti</th><th>Subiti</th></tr>${history(cc.rows, team, S.mk, 8).map(r => `<tr><td class="l">${dstr(r.day)}</td><td class="l">${esc(r.match)}</td><td>${r.fatti}</td><td>${r.subiti}</td></tr>`).join("")}</table>`;
   S.A = analyse(f, home, away, ref, S.sel !== "m" ? cc.c.fx[S.sel][0] : null);
   lett.innerHTML = lettHTML(S.A);
@@ -620,6 +647,17 @@ function btHTML(r) {
     `<div class="card"><table><tr><th class="l">Prob. prevista</th><th>Partite</th><th>Prevista</th><th>Reale</th><th>Scarto</th></tr>${r.calib.map(c => `<tr><td class="l">${c.label}</td><td>${c.n}</td><td>${pc(c.pred)}</td><td>${pc(c.real)}</td><td>${sg((c.pred - c.real) * 100)}pt</td></tr>`).join("")}</table><div class="foot" style="text-align:left;margin:8px 0 0">Le fasce con meno di 30 partite non contano nel verdetto.<br>Totali reali rispetto alle previsioni: ${sg(r.bias * 100, 1)}% · correzione di livello in uso: ×${f2(r.beta || 1)}.</div></div>` +
     `<div class="card" style="border-color:var(${ok ? "--good" : "--warn"})"><b class="${ok ? "good" : ""}" style="${ok ? "" : "color:var(--warn)"}">${ok ? "Affidabile su questi dati" : "NON ancora affidabile"}</b>${list}</div>`;
 }
+function relBanner(f) {
+  const b = f && f.bt;
+  if (!b) return `<button class="rel nd" data-act="gotest"><b style="color:var(--warn)">? Non verificabile</b> · dati insufficienti per provare questo mercato sul passato. <small>Non usarlo per decidere.</small></button>`;
+  const { checks, ok } = btChecks(b), dv = devOf(b);
+  if (ok) return `<button class="rel ok" data-act="gotest"><b class="good">✓ Verificato</b> su ${b.n} partite passate di questo campionato · scarto di calibrazione ${f1(dv)} pt. <small>Tocca per i dettagli.</small></button>`;
+  const why = [];
+  if (!checks[0][0]) why.push(`solo ${b.n} partite testate (ne servono 200)`);
+  if (!checks[1][0] || !checks[2][0]) why.push("non batte la previsione banale");
+  if (!checks[3][0]) why.push(dv == null ? "calibrazione non valutabile" : `probabilità sballate fino a ${f1(dv)} pt`);
+  return `<button class="rel no" data-act="gotest"><b style="color:var(--warn)">✗ Non verificato</b> · ${why.join("; ")}. <small>Il valore qui sotto è solo indicativo: non usarlo per puntare. Tocca per i dettagli.</small></button>`;
+}
 const devOf = r => { const big = r.calib.filter(c => c.n >= 30); return big.length ? Math.max(...big.map(c => Math.abs(c.pred - c.real))) * 100 : null; };
 function allCell(r, why) {
   if (!r) return '<span class="mut">n/d</span>';
@@ -648,7 +686,7 @@ function settingsHTML() {
   const st = Object.entries(d.comps).map(([n, c]) => { const last = c.m.length ? Math.max(...c.m.map(r => r[0])) : null; return `<tr><td class="l">${esc(n)}</td><td>${c.m.length}</td><td>${last ? dstrY(last) : "—"}</td></tr>`; }).join("");
   return `<div class="card"><label>Peso delle partite recenti · emivita ${halfNow()} giorni (${cup ? "coppe" : "campionati"})</label><input type="range" min="30" max="730" step="5" value="${halfNow()}" data-on="half"><small>Più basso = conta di più la forma recente. Predefiniti: 150 campionati, 365 coppe.</small></div>` +
     `<div class="card"><label>Stato dati</label><table><tr><th class="l">Competizione</th><th>Partite</th><th>Ultima</th></tr>${st}</table><div class="foot" style="text-align:left;margin:8px 0 0">Ultimo controllo: ${fmtDT(d.updated)} · ultimo riuscito: ${d.last_ok ? fmtDT(d.last_ok) : "mai"}</div></div>` +
-    `<button class="btn sec" data-act="reload">Ricarica i dati</button><button class="btn sec" data-act="logout">Blocca e dimentica la password</button>`;
+    `<button class="btn sec" data-act="export">Esporta i dati (file per analisi)</button><button class="btn sec" data-act="reload">Ricarica i dati</button><button class="btn sec" data-act="logout">Blocca e dimentica la password</button>`;
 }
 
 // ---------- Struttura ----------
@@ -673,6 +711,7 @@ function render() {
   document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
   if (S.tab === "analisi" && cc.avail.length) fillAnalisi();
   window.scrollTo(0, y);
+  if (S.tab !== "test" && cc.avail.length) warm();
 }
 
 // ---------- Eventi ----------
@@ -686,6 +725,7 @@ document.addEventListener("click", e => {
   const a = t.dataset.act, v = t.dataset.v;
   if (a === "mk" || a === "mkM" || a === "mkS" || a === "mkT") setMk(v);
   else if (a === "scope") { S.scope = v; render(); }
+  else if (a === "gotest") { S.tab = "test"; LS.set("tab", S.tab); render(); window.scrollTo(0, 0); }
   else if (a === "open") { S.sel = +t.dataset.i; S.inp = { T: {}, H: {}, A: {} }; S.tab = "analisi"; LS.set("tab", S.tab); render(); window.scrollTo(0, 0); }
   else if (a === "runbt") {
     const box = $("#btres"); box.innerHTML = '<div class="card">Calcolo in corso…</div>';
@@ -706,6 +746,18 @@ document.addEventListener("click", e => {
   } else if (a === "copy" && S.A) {
     const txt = claudeText(S.A), box = $("#cptxt"), show = ok => { t.textContent = ok ? "✓ Copiato: incollalo in Claude" : "Copia non riuscita: tieni premuto sul testo qui sotto e scegli Copia"; if (!ok) { box.hidden = false; box.select(); } };
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => show(true), () => show(false)); else show(false);
+  } else if (a === "export") {
+    const txt = JSON.stringify(S.data), name = "matchlab-dati-" + new Date().toISOString().slice(0, 10) + ".json", say = x => { t.textContent = x; };
+    try {
+      const file = new File([txt], name, { type: "application/json" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        navigator.share({ files: [file], title: name }).then(() => say("✓ Condiviso"), err => say(err && err.name === "AbortError" ? "Annullato" : "Condivisione non riuscita: riprova"));
+        return;
+      }
+    } catch (e) { }
+    const url = URL.createObjectURL(new Blob([txt], { type: "application/json" })), lnk = document.createElement("a");
+    lnk.href = url; lnk.download = name; document.body.appendChild(lnk); lnk.click(); lnk.remove(); setTimeout(() => URL.revokeObjectURL(url), 8000);
+    say("✓ Scaricato nell'app File");
   } else if (a === "reload") load(true);
   else if (a === "logout") { LS.set("pw", null); S.pw = null; location.reload(); }
 });
