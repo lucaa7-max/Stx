@@ -65,15 +65,34 @@ class Rejected(RuntimeError):
     """ESPN ha rifiutato la richiesta (errore 4xx): ripeterla uguale non serve."""
 
 
+class Blocked(RuntimeError):
+    """ESPN (o la sua protezione) blocca le richieste: 403 o 429 ripetuti."""
+
+
+# attese (secondi) dopo un blocco temporaneo; la pausa vale per tutti i thread insieme
+_WAITS = (8, 25, 70)
+_PAUSE = {"until": 0.0, "blocked": False}
+
+
 def _get(path, **params):
+    if _PAUSE["blocked"]:
+        raise Blocked("ESPN blocca le richieste (403): si riprova al prossimo aggiornamento")
     err = None
-    for i in range(3):
+    for i in range(len(_WAITS) + 1):
+        w = _PAUSE["until"] - time.time()
+        if w > 0:
+            time.sleep(w)
         try:
             r = _S.get(f"{BASE}/{path}", params=params, timeout=25)
-            if r.status_code in (429, 500, 502, 503, 504):
+            q = "&".join(f"{k}={v}" for k, v in params.items())
+            if r.status_code in (403, 429):   # "Access Denied": di solito temporaneo, si aspetta e si riprova
+                err = Blocked(f"HTTP {r.status_code} {path.split('/')[-1]}?{q}")
+                if i < len(_WAITS):
+                    _PAUSE["until"] = max(_PAUSE["until"], time.time() + _WAITS[i])
+                continue
+            if r.status_code in (500, 502, 503, 504):
                 err = RuntimeError(f"ESPN HTTP {r.status_code}")
             elif 400 <= r.status_code < 500:
-                q = "&".join(f"{k}={v}" for k, v in params.items())
                 raise Rejected(f"HTTP {r.status_code} {path.split('/')[-1]}?{q} {str(r.text)[:50]!r}")
             else:
                 r.raise_for_status()
@@ -83,6 +102,8 @@ def _get(path, **params):
         except requests.RequestException as e:
             err = e
         time.sleep(2 * (i + 1))
+    if isinstance(err, Blocked):
+        _PAUSE["blocked"] = True   # blocco che dura: si smette di insistere e si riprova al prossimo giro
     raise err
 
 
@@ -104,8 +125,11 @@ _MODE = {"i": 0}
 
 def _by_day(slug, d1, d2):
     days = [d1 + dt.timedelta(days=k) for k in range((d2 - d1).days + 1)]
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        res = list(ex.map(lambda d: _get(f"{slug}/scoreboard", dates=f"{d:%Y%m%d}"), days))
+    def one(d):
+        time.sleep(0.1)
+        return _get(f"{slug}/scoreboard", dates=f"{d:%Y%m%d}")
+    with ThreadPoolExecutor(max_workers=3) as ex:   # piano: raffiche di richieste fanno scattare il blocco di ESPN
+        res = list(ex.map(one, days))
     return [e for j in res for e in j.get("events", [])]
 
 
@@ -238,42 +262,60 @@ def save_store(s):
     os.replace(tmp, STORE)
 
 
-def sync_season(store, slug, year, deadline, log):
-    """Aggiunge all'archivio le partite finite non ancora presenti e ne scarica le statistiche."""
+def sync_season(store, slug, year, deadline, log, max_days=None):
+    """Aggiunge all'archivio le partite finite non ancora presenti e ne scarica le statistiche.
+    max_days: tetto di giorni da elencare in questo giro (storico facoltativo: si completa nei giri dopo)."""
     today = dt.date.today()
     tag = f"{slug}:{year}"
     closed = dt.date(year + 1, 7, 15) < today
     if closed and tag in store["closed"]:
         return 0, [], set()
-    # 1) elenco partite (tutto o niente: se un mese fallisce non si salva nulla di parziale)
-    found, d, end = {}, dt.date(year, 7, 1), min(dt.date(year + 1, 6, 30), today)
+    # 1) elenco partite, un mese alla volta: ogni mese finito bene viene salvato subito,
+    #    così se ESPN blocca a metà il giro dopo riparte da lì invece che da luglio
+    d, end = dt.date(year, 7, 1), min(dt.date(year + 1, 6, 30), today)
     last = (store.get("listed") or {}).get(tag)
     if last:   # già elencata fino a quel giorno: si riparte 10 giorni prima (per le partite finite dopo)
         d = max(d, dt.date.fromisoformat(last) - dt.timedelta(days=10))
+    errors, partial, done_days = [], False, 0
+
+    def ingest(found):
+        for e in found:
+            if e["state"] != "post" or not e["completed"]:
+                continue
+            if any(w in e["name"] for w in ("POSTPONED", "CANCEL", "ABANDON", "SUSPENDED")):
+                continue
+            k = f"{slug}:{e['id']}"
+            old = store["matches"].get(k)
+            if old is not None and "hg" not in old:
+                old["hg"], old["ag"] = e["hg"], e["ag"]
+            if k not in store["matches"]:
+                et = "AET" in e["name"] or e["name"].endswith("PEN") or "EXTRA" in e["name"] or "SHOOTOUT" in e["name"]
+                store["matches"][k] = dict(id=e["id"], slug=slug, season=year, date=e["date"], home=e["home"],
+                                           away=e["away"], got=0, et=et, h={}, a={}, ref=None, hg=e["hg"], ag=e["ag"])
     while d <= end:
+        if time.time() > deadline:
+            errors.append("tempo massimo del giro raggiunto: si riprende al prossimo aggiornamento")
+            partial = True
+            break
+        if max_days is not None and done_days >= max_days:
+            partial = True   # non è un errore: il resto dello storico arriva nei giri successivi
+            break
         d2 = min((d.replace(day=1) + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1), end)
-        for e in events(slug, d, d2):
-            found[e["id"]] = e
+        try:
+            found = events(slug, d, d2)
+        except Exception as e:
+            errors.append(f"elenco partite fermo al {d:%d/%m/%Y}: {str(e)[:100]}")
+            partial = True
+            break
+        ingest(found)
+        store.setdefault("listed", {})[tag] = d2.isoformat()
+        done_days += (d2 - d).days + 1
         d = d2 + dt.timedelta(days=1)
-    store.setdefault("listed", {})[tag] = end.isoformat()
-    for e in found.values():
-        if e["state"] != "post" or not e["completed"]:
-            continue
-        if any(w in e["name"] for w in ("POSTPONED", "CANCEL", "ABANDON", "SUSPENDED")):
-            continue
-        k = f"{slug}:{e['id']}"
-        old = store["matches"].get(k)
-        if old is not None and "hg" not in old:
-            old["hg"], old["ag"] = e["hg"], e["ag"]
-        if k not in store["matches"]:
-            et = "AET" in e["name"] or e["name"].endswith("PEN") or "EXTRA" in e["name"] or "SHOOTOUT" in e["name"]
-            store["matches"][k] = dict(id=e["id"], slug=slug, season=year, date=e["date"], home=e["home"],
-                                       away=e["away"], got=0, et=et, h={}, a={}, ref=None, hg=e["hg"], ag=e["ag"])
     # 2) statistiche: mai scaricate, oppure senza dati ma molto recenti (a volte arrivano dopo)
     cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=4)).strftime("%Y-%m-%dT%H:%MZ")
     todo = [k for k, r in store["matches"].items()
             if r["slug"] == slug and r["season"] == year and (r["got"] == 0 or r.get("redo") or (r["got"] == 2 and r["date"] >= cutoff))]
-    new, errors, seen_all = 0, [], set()
+    new, seen_all = 0, set()
 
     def work(k):
         time.sleep(0.15)
@@ -301,7 +343,7 @@ def sync_season(store, slug, year, deadline, log):
         save_store(store)
         log(f"  {slug} {year}: {min(i + 300, len(todo))}/{len(todo)}")
     pending = sum(1 for r in store["matches"].values() if r["slug"] == slug and r["season"] == year and (r["got"] == 0 or r.get("redo")))
-    if closed and pending == 0 and not errors and tag not in store["closed"]:
+    if closed and pending == 0 and not errors and not partial and tag not in store["closed"]:
         store["closed"].append(tag)
     return new, errors, seen_all
 
@@ -365,8 +407,10 @@ def main():
     year, store, errors, new, fx = current_season(), load_store(), [], 0, {}
     hard = 0  # problemi veri (rete, ESPN, tempo scaduto); le "note" non contano
     log(f"Archivio: {len(store['matches'])} partite")
+    # prima l'essenziale (stagione corrente e precedente + calendario), poi lo storico facoltativo delle coppe:
+    # se ESPN blocca, a restare indietro è lo storico, non i dati che servono ogni giorno
     for name, slug in COMPETITIONS.items():
-        for y in ((year, year - 1, year - 2) if name in CUPS else (year, year - 1)):   # coppe: una stagione in più, hanno poche partite per squadra
+        for y in (year, year - 1):
             try:
                 n, errs, seen = sync_season(store, slug, y, deadline, log)
                 new += n
@@ -384,6 +428,20 @@ def main():
             errors.append(f"{name} calendario: {str(e)[:100]}")
             fx[name] = []
             hard += 1
+        save_store(store)
+    for name, slug in COMPETITIONS.items():
+        if name not in CUPS:
+            continue
+        if _PAUSE["blocked"]:
+            log(f"Storico {name} {year - 2}: rimandato (ESPN sta bloccando le richieste)")
+            continue
+        try:   # facoltativo: i problemi qui si scrivono nel log ma non allarmano la pagina
+            n, errs, _ = sync_season(store, slug, year - 2, deadline, log, max_days=180)
+            new += n
+            for e in errs:
+                log(f"  nota storico {name} {year - 2}: {e}")
+        except Exception as e:
+            log(f"  nota storico {name} {year - 2}: {str(e)[:120]}")
         save_store(store)
     if hard == 0:
         store["last_ok"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

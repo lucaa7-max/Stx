@@ -116,11 +116,31 @@ function availMarkets(rows) {
   }
   return out;
 }
-// media incrociata con ritorno verso la media (k partite virtuali) e peso decrescente nel tempo
-function fit(rows, mk, half, pooled, k = 4, resDisp = true) {
+// Livello della stagione: da una stagione all'altra le medie possono cambiare molto (nei dati reali: tiri +8/+18%).
+// Le partite delle stagioni passate vengono riportate al livello della stagione corrente, che si stima dalle partite già
+// giocate tirate verso la stagione prima (k0 partite virtuali): così le forze relative delle squadre restano valide.
+const SEAS = day => { const t = new Date(Date.UTC(2020, 0, 1 + day)); return t.getUTCMonth() >= 6 ? t.getUTCFullYear() : t.getUTCFullYear() - 1; };
+function levelAdjust(d, hi, ai, lv) {
+  const sc = d.map(r => SEAS(r.day)); let cur = -1e9; for (const s of sc) if (s > cur) cur = s;
+  const S = new Map();
+  d.forEach((r, i) => { let s = S.get(sc[i]); if (!s) { s = { n: 0, sh: 0, sa: 0 }; S.set(sc[i], s); } s.n++; s.sh += r.x[hi]; s.sa += r.x[ai]; });
+  const C = S.get(cur); let prevKey = -1e9; for (const k of S.keys()) if (k < cur && k > prevKey) prevKey = k;
+  const P = S.get(prevKey); if (!P) return { d, ratio: 1 };
+  const k0 = lv.k0, Lc = { h: (C.sh + k0 * P.sh / P.n) / (C.n + k0), a: (C.sa + k0 * P.sa / P.n) / (C.n + k0) };
+  return { ratio: (Lc.h + Lc.a) / (P.sh / P.n + P.sa / P.n), d: d.map((r, i) => {
+    if (sc[i] === cur) return r;
+    const s = S.get(sc[i]), x = r.x.slice(); x[hi] = x[hi] * Lc.h / (s.sh / s.n); x[ai] = x[ai] * Lc.a / (s.sa / s.n);
+    return Object.assign({}, r, { x });
+  }) };
+}
+// media incrociata con ritorno verso la media (k partite virtuali) e peso decrescente nel tempo.
+// pooled = attacco e difesa per squadra (meno parametri, più stabile): provato sui dati reali, batte il modello casa/trasferta
+function fit(rows, mk, half, pooled, k = 16, resDisp = true, lv = { k0: 15 }) {
   const hi = 2 * mk, ai = hi + 1;
-  const d = rows.filter(r => r.x[hi] != null && r.x[ai] != null);
-  if (d.length < 12) return null;
+  const d0 = rows.filter(r => r.x[hi] != null && r.x[ai] != null);
+  if (d0.length < 12) return null;
+  let d = d0, lvl = 1;
+  if (lv) { const la = levelAdjust(d0, hi, ai, lv); d = la.d; lvl = la.ratio; }
   let maxDay = -1e9;
   for (const r of d) if (r.day > maxDay) maxDay = r.day;
   const w = d.map(r => Math.pow(0.5, (maxDay - r.day) / half));
@@ -137,7 +157,7 @@ function fit(rows, mk, half, pooled, k = 4, resDisp = true) {
     const n = wh.reduce((p, c) => p + c, 0) + wa.reduce((p, c) => p + c, 0);
     const vhf = g.h.map(i => d[i].x[hi]), vha = g.h.map(i => d[i].x[ai]);
     const vaf = g.a.map(i => d[i].x[ai]), vaa = g.a.map(i => d[i].x[hi]);
-    if (pooled) {       // coppe: 2 parametri per squadra (attacco/difesa), poche partite -> più stabile
+    if (pooled) {       // 2 parametri per squadra (attacco/difesa): più stabile del casa/trasferta separato
       const ws = wh.concat(wa);
       const att = shrink(vhf.map(v => v / lgH).concat(vaf.map(v => v / lgA)), ws, 1);
       const dfn = shrink(vha.map(v => v / lgA).concat(vaa.map(v => v / lgH)), ws, 1);
@@ -163,18 +183,17 @@ function fit(rows, mk, half, pooled, k = 4, resDisp = true) {
     };
     rH = rr(hi, 0); rA = rr(ai, 1);
   }
-  return { mk, hi, ai, rates, lgH, lgA, d, rH, rA };
+  return { mk, hi, ai, rates, lgH, lgA, d: d0, dA: d, rH, rA, lvl };
 }
-function refFactor(f, ref, k = 4) {
+function refFactor(f, ref, k = 20) {   // k alto: con ~15 partite per arbitro la stima è molto rumorosa
   if (!ref || (f.mk !== 2 && f.mk !== 4)) return 1;
-  if (!f.tot) { f.tot = f.d.map(r => r.x[f.hi] + r.x[f.ai]); f.totMean = mean(f.tot); }
+  if (!f.tot) { f.tot = f.dA.map(r => r.x[f.hi] + r.x[f.ai]); f.totMean = mean(f.tot); }
   let s = 0, n = 0;
-  f.d.forEach((r, i) => { if (r.ref === ref) { s += f.tot[i]; n++; } });
+  f.dA.forEach((r, i) => { if (r.ref === ref) { s += f.tot[i]; n++; } });
   return (s + k * f.totMean) / (n + k) / f.totMean;
 }
-const bf = f => f.beta || 1;   // correzione di livello (vedi backtest): 1 = nessuna
 function expected(f, home, away, ref) {
-  const H = f.rates[home], A = f.rates[away], fac = refFactor(f, ref) * bf(f);
+  const H = f.rates[home], A = f.rates[away], fac = refFactor(f, ref);
   return [H.homeFor * A.awayAg / f.lgH * fac, A.awayFor * H.homeAg / f.lgA * fac];
 }
 // binomiale negativa (media mu, dispersione r): P(X=x) esatta per ricorrenza
@@ -207,7 +226,7 @@ function scan(f, fx) {
   for (const m of fx) {
     if (!f.rates[m[2]] || !f.rates[m[3]] || m[2] === m[3]) continue;
     const [mh, ma] = expected(f, m[2], m[3]);
-    out.push({ day: m[0], time: m[1], home: m[2], away: m[3], mh, ma, tot: mh + ma, vs: ((mh + ma) / ((f.lgH + f.lgA) * bf(f)) - 1) * 100 });
+    out.push({ day: m[0], time: m[1], home: m[2], away: m[3], mh, ma, tot: mh + ma, vs: ((mh + ma) / (f.lgH + f.lgA) - 1) * 100 });
   }
   return out.sort((p, q) => Math.abs(q.vs) - Math.abs(p.vs));
 }
@@ -226,24 +245,25 @@ function history(rows, team, mk, n) {
   return d.map(r => { const home = r.h === team; return { day: r.day, match: r.h + " - " + r.a, fatti: home ? r.x[hi] : r.x[ai], subiti: home ? r.x[ai] : r.x[hi] }; }).reverse();
 }
 // prova sul passato: ogni partita prevista usando SOLO quelle giocate prima
-// variant: "base" = modello precedente (dispersione grezza, nessuna correzione) · "full" = modello attuale
-//          (dispersione dai residui + correzione di livello calcolata solo sul passato fuori campione)
-function backtest(rows, mk, half, pooled, start = 0.4, step = 10, variant = "full") {
-  const hi = 2 * mk, ai = hi + 1, full = variant === "full";
+// variant: "new" = modello attuale (attacco/difesa, ritorno verso la media k=16, livello di stagione)
+//          "old" = modello della versione precedente (casa/trasferta, k=4, correzione di livello dai residui)
+function backtest(rows, mk, half, pooled, start = 0.4, step = 10, variant = "new") {
+  const hi = 2 * mk, ai = hi + 1, old = variant === "old";
   const d = rows.filter(r => r.x[hi] != null && r.x[ai] != null).sort((p, q) => p.day - q.day);
   const tot = d.map(r => r.x[hi] + r.x[ai]);
-  const out = [], wd = 0.5 ** (1 / 100);   // il passato conta meno col tempo (emivita ~100 partite)
-  let sR = 0, sM = 0, lastRaw = 0;
-  const beta = raw => { const pr = 30 * raw; return Math.min(1.25, Math.max(0.8, (sR + pr) / (sM + pr))); };   // 30 partite "virtuali" a 1
+  const out = [], wd = 0.5 ** (1 / 100);
+  let sR = 0, sM = 0, lastRaw = 0, lvl = 1;
+  const beta = raw => { const pr = 30 * raw; return Math.min(1.25, Math.max(0.8, (sR + pr) / (sM + pr))); };   // solo modello precedente
   for (let i = Math.floor(d.length * start); i < d.length; i += step) {
-    const f = fit(d.slice(0, i), mk, half, pooled, 4, full);
+    const f = old ? fit(d.slice(0, i), mk, half, pooled, 4, true, null) : fit(d.slice(0, i), mk, half, true);
     if (!f) continue;
+    lvl = f.lvl;
     for (let j = i; j < Math.min(i + step, d.length); j++) {
       const h = d[j].h, a = d[j].a;
       if (!f.rates[h] || !f.rates[a]) continue;
       let [mH, mA] = expected(f, h, a);
       const raw = mH + mA;
-      if (full) { const b = beta(raw); mH *= b; mA *= b; }
+      if (old) { const b = beta(raw); mH *= b; mA *= b; }
       const line = Math.floor(mH + mA) + 0.5;
       const p = overProb(conv(nbPmf(mH, f.rH), nbPmf(mA, f.rA)), line).over;
       let s = 0, c = 0;
@@ -254,14 +274,17 @@ function backtest(rows, mk, half, pooled, start = 0.4, step = 10, variant = "ful
   }
   if (out.length < 30) return null;
   const clip = p => Math.min(0.98, Math.max(0.02, p));
-  const ll = key => -mean(out.map(r => r.y * Math.log(clip(r[key])) + (1 - r.y) * Math.log(1 - clip(r[key]))));
+  const lossOf = (p, y) => -(y * Math.log(clip(p)) + (1 - y) * Math.log(1 - clip(p)));
+  const ll = key => mean(out.map(r => lossOf(r[key], r.y)));
+  const dl = out.map(r => lossOf(r.pb, r.y) - lossOf(r.p, r.y)), mdl = mean(dl);
+  const se = Math.sqrt(dl.reduce((p, c) => p + (c - mdl) * (c - mdl), 0) / (dl.length - 1) / dl.length);
   const edges = [0, 0.35, 0.45, 0.55, 0.65, 1], labels = ["<35%", "35-45%", "45-55%", "55-65%", ">65%"];
-  const calib = labels.map(l => ({ label: l, n: 0, pred: 0, real: 0 }));
+  const calib = labels.map(l => ({ label: l, n: 0, pred: 0, real: 0, se: 0 }));
   for (const r of out) { let b = 0; while (b < 4 && r.p > edges[b + 1]) b++; calib[b].n++; calib[b].pred += r.p; calib[b].real += r.y; }
-  calib.forEach(c => { if (c.n) { c.pred /= c.n; c.real /= c.n; } });
+  calib.forEach(c => { if (c.n) { c.pred /= c.n; c.real /= c.n; c.se = Math.sqrt(c.pred * (1 - c.pred) / c.n); } });
   return { n: out.length, maeModel: mean(out.map(r => Math.abs(r.mu - r.real))), maeBase: mean(out.map(r => Math.abs(r.base - r.real))),
-           llModel: ll("p"), llBase: ll("pb"), calib: calib.filter(c => c.n > 0), bias: mean(out.map(r => r.real)) / mean(out.map(r => r.mu)) - 1,
-           beta: full ? beta(lastRaw) : 1 };
+           llModel: ll("p"), llBase: ll("pb"), z: se > 0 ? mdl / se : 0, calib: calib.filter(c => c.n > 0),
+           bias: mean(out.map(r => r.real)) / mean(out.map(r => r.mu)) - 1, beta: old ? beta(lastRaw) : lvl };
 }
 /*CORE-END*/
 
@@ -294,8 +317,8 @@ const halfNow = () => S.half[C().c.cup ? "cup" : "league"];
 function getFit(mk) {
   const cc = C(), key = mk + "|" + halfNow();
   if (!cc.fits.has(key)) {
-    const f = fit(cc.rows, mk, halfNow(), cc.c.cup);
-    if (f) { const b = backtest(cc.rows, mk, halfNow(), cc.c.cup); f.beta = b ? b.beta : 1; f.bt = b; }   // livello corretto solo con prove sul passato; il verdetto serve ai badge
+    const f = fit(cc.rows, mk, halfNow(), true);
+    if (f) f.bt = backtest(cc.rows, mk, halfNow(), true);   // il verdetto sul passato serve ai badge
     cc.fits.set(key, f);
   }
   return cc.fits.get(key);
@@ -374,7 +397,7 @@ function viewAnalisi() {
   if (f && (S.mk === 2 || S.mk === 4)) {
     const cnt = {}; f.d.forEach(r => { if (r.ref) cnt[r.ref] = (cnt[r.ref] || 0) + 1; });
     const refs = Object.keys(cnt).sort();
-    if (refs.length) h += `<div class="card"><label>Arbitro (cambia falli e gialli)</label><select data-on="ref"><option value="">(nessuno)</option>${refs.map(r => `<option value="${esc(r)}"${S.ref === r ? " selected" : ""}>${esc(r)} (${cnt[r]})</option>`).join("")}</select></div>`;
+    if (refs.length) h += `<div class="card"><label>Arbitro (cambia falli e gialli)</label><select data-on="ref"><option value="">(nessuno)</option>${refs.map(r => `<option value="${esc(r)}"${S.ref === r ? " selected" : ""}>${esc(r)} (${cnt[r]})</option>`).join("")}</select><small>Sui dati storici l'effetto arbitro non migliora le previsioni: usalo come scenario, non come verifica.</small></div>`;
   }
   h += `<div id="top"></div>`;
   h += `<div class="seg">${[["T", "Totale"], ["H", "Casa"], ["A", "Ospite"]].map(([k, l]) => `<button class="${S.scope === k ? "on" : ""}" data-act="scope" data-v="${k}">${l}</button>`).join("")}</div>`;
@@ -464,12 +487,12 @@ function restInfo(team, day) {   // giorni dall'ultima partita e alla prossima, 
 function refInfo(f, ref) {
   if (!ref) return null;
   const fac = refFactor(f, ref);   // riempie f.tot / f.totMean
-  let s = 0, n = 0; f.d.forEach((r, i) => { if (r.ref === ref) { s += f.tot[i]; n++; } });
+  let s = 0, n = 0; f.dA.forEach((r, i) => { if (r.ref === ref) { s += f.tot[i]; n++; } });
   return { name: ref, n, avg: n ? s / n : null, lg: f.totMean, fac };
 }
 
 function analyse(f, home, away, ref, day) {
-  const D = dist(f, home, away, ref), lgT = (f.lgH + f.lgA) * bf(f), vs = pctv(D.muT, lgT), lc = Math.floor(D.muT) + 0.5;
+  const D = dist(f, home, away, ref), lgT = f.lgH + f.lgA, vs = pctv(D.muT, lgT), lc = Math.floor(D.muT) + 0.5;
   const A = { f, home, away, ref, day, D, lgT, vs, lc, P: overProb(D.pT, lc) };
   A.lv = { H: level(f, home, "H"), A: level(f, away, "A") };
   A.sim = { H: vsSimilar(f, home, away), A: vsSimilar(f, away, home) };
@@ -517,7 +540,7 @@ function lettHTML(A) {
     (dir ? `Partita <b>${dir} la media</b>: attesi <b>${f1(D.muT)}</b> ${nm} (${esc(home)} ${f1(D.muH)} + ${esc(away)} ${f1(D.muA)}) contro ${f1(A.lgT)} di media nella competizione (${sg(A.vs, 1)}%).`
          : `Partita <b>nella media</b>: attesi <b>${f1(D.muT)}</b> ${nm} contro ${f1(A.lgT)} di media (${sg(A.vs, 1)}%). Nessun segnale netto sul totale.`) +
     `<br>Linea ${f1(A.lc)}: Over <b>${pc(A.P.over)}</b> · Under <b>${pc(A.P.under)}</b>.` +
-    `<br>${esc(home)} ${dp(pctv(D.muH, f.lgH * bf(f)))} sulla media in casa, ${esc(away)} ${dp(pctv(D.muA, f.lgA * bf(f)))} su quella in trasferta.</p>` +
+    `<br>${esc(home)} ${dp(pctv(D.muH, f.lgH))} sulla media in casa, ${esc(away)} ${dp(pctv(D.muA, f.lgA))} su quella in trasferta.</p>` +
     `<p>Solidità della stima: ${stars(A.stars)} ${A.stars}/5 <small>(non è la probabilità di vincere)</small><br><small>Backtest di questo mercato: ${bt && bt !== "x" ? (btChecks(bt).ok ? '<span class="good">superato</span>' : '<span class="bad">non superato</span>') : "non ancora eseguito (scheda Affidabilità)"}</small></p>` +
     sect("Perché " + A.stars + "/5", A.checks.map(([o, t]) => `<div>${o ? '<span class="good">✓</span>' : '<span class="bad">✗</span>'} ${t}</div>`).join("")) +
     `<button class="btn sec" data-act="copy" style="margin:10px 0 0">📋 Copia per Claude: formazioni, assenti, allenatori</button><textarea id="cptxt" readonly hidden rows="9">${esc(claudeText(A))}</textarea></div>`;
@@ -531,7 +554,7 @@ function lettHTML(A) {
   const fH = L.H.f / L.H.lgF, gA = L.A.a / L.A.lgA, fA = L.A.f / L.A.lgF, gH = L.H.a / L.H.lgA;
   h += sect("2 · Incrocio (matchup vero)",
     tbl(["", "Attacco", "Difesa avv.", "Atteso"], [[esc(home), "×" + f2(fH), "×" + f2(gA), f1(D.muH)], [esc(away), "×" + f2(fA), "×" + f2(gH), f1(D.muA)]]) +
-    `<div class="foot" style="text-align:left">Atteso = media × attacco × difesa avversaria${A.refi && A.refi.fac !== 1 ? ` × ${f2(A.refi.fac)} (arbitro)` : ""}${Math.abs(bf(f) - 1) >= 0.005 ? ` × ${f2(bf(f))} (correzione di livello)` : ""}.</div>` +
+    `<div class="foot" style="text-align:left">Atteso = media × attacco × difesa avversaria${A.refi && A.refi.fac !== 1 ? ` × ${f2(A.refi.fac)} (arbitro)` : ""}.</div>` +
     `<p>${crossTxt(home, fH, gA)}<br>${crossTxt(away, fA, gH)}</p>`);
 
   h += sect("3 · Contro avversari simili", simBlock(A, "H", home, away) + simBlock(A, "A", away, home) +
@@ -630,12 +653,15 @@ function viewSquadra() {
 const btKey = () => S.comp + "|" + S.mk + "|" + halfNow();
 function btChecks(r) {
   const dM = r.maeModel - r.maeBase, dL = r.llModel - r.llBase, big = r.calib.filter(c => c.n >= 30);
+  // una fascia è "fuori" solo se lo scarto supera 5 punti E due errori standard (con ~80 partite l'errore casuale è già ~5 punti)
+  const bad = big.filter(c => { const d = Math.abs(c.pred - c.real) * 100, se = (c.se || 0) * 100; return d > 5 && d > 2 * se; });
   const dev = big.length ? Math.max(...big.map(c => Math.abs(c.pred - c.real))) * 100 : 99;
+  const z = r.z == null ? 0 : r.z;
   const checks = [
     [r.n >= 200, `Almeno 200 partite testate (qui ${r.n})`],
     [dM < 0, `Errore medio migliore della base (${sg(dM, 2)})`],
-    [dL < 0, `Log-loss migliore della base (${sg(dL, 3)})`],
-    [big.length > 0 && dev <= 5, big.length ? `Calibrazione: scarto massimo entro 5 punti (qui ${f1(dev)})` : "Calibrazione: servono fasce con almeno 30 partite"]
+    [dL < 0 && z >= 1, `Log-loss migliore della base in modo non casuale (${sg(dL, 3)}; z = ${f1(z)}, serve almeno 1)`],
+    [big.length > 0 && bad.length === 0, big.length ? (bad.length ? `Calibrazione: ${bad.length} fasce sballate oltre il margine casuale (scarto massimo ${f1(dev)} pt)` : `Calibrazione: nessuna fascia sballata oltre il margine casuale (scarto massimo ${f1(dev)} pt)`) : "Calibrazione: servono fasce con almeno 30 partite"]
   ];
   return { dM, dL, checks, ok: checks.every(c => c[0]) };
 }
@@ -644,18 +670,18 @@ function btHTML(r) {
   const { dM, dL, checks, ok } = btChecks(r);
   const list = checks.map(([o, t]) => `<div>${o ? '<span class="good">✓</span>' : '<span class="bad">✗</span>'} ${t}</div>`).join("");
   return `<div class="big" style="grid-template-columns:1fr 1fr 1fr"><div><span>Partite testate</span><b>${r.n}</b></div><div><span>Errore medio</span><b>${f2(r.maeModel)}</b><small class="${dM < 0 ? "good" : "bad"}">${sg(dM, 2)} vs base</small></div><div><span>Log-loss</span><b>${r.llModel.toFixed(3).replace(".", ",")}</b><small class="${dL < 0 ? "good" : "bad"}">${sg(dL, 3)} vs base</small></div></div>` +
-    `<div class="card"><table><tr><th class="l">Prob. prevista</th><th>Partite</th><th>Prevista</th><th>Reale</th><th>Scarto</th></tr>${r.calib.map(c => `<tr><td class="l">${c.label}</td><td>${c.n}</td><td>${pc(c.pred)}</td><td>${pc(c.real)}</td><td>${sg((c.pred - c.real) * 100)}pt</td></tr>`).join("")}</table><div class="foot" style="text-align:left;margin:8px 0 0">Le fasce con meno di 30 partite non contano nel verdetto.<br>Totali reali rispetto alle previsioni: ${sg(r.bias * 100, 1)}% · correzione di livello in uso: ×${f2(r.beta || 1)}.</div></div>` +
-    `<div class="card" style="border-color:var(${ok ? "--good" : "--warn"})"><b class="${ok ? "good" : ""}" style="${ok ? "" : "color:var(--warn)"}">${ok ? "Affidabile su questi dati" : "NON ancora affidabile"}</b>${list}</div>`;
+    `<div class="card"><table><tr><th class="l">Prob. prevista</th><th>Partite</th><th>Prevista</th><th>Reale</th><th>Scarto</th></tr>${r.calib.map(c => `<tr><td class="l">${c.label}</td><td>${c.n}</td><td>${pc(c.pred)}</td><td>${pc(c.real)}</td><td>${sg((c.pred - c.real) * 100)}pt</td></tr>`).join("")}</table><div class="foot" style="text-align:left;margin:8px 0 0">Le fasce con meno di 30 partite non contano nel verdetto. Una fascia è sballata solo se lo scarto supera 5 punti e due volte il margine casuale.<br>Totali reali rispetto alle previsioni: ${sg(r.bias * 100, 1)}% · livello stagione attuale rispetto alla precedente: ×${f2(r.beta || 1)}.</div></div>` +
+    `<div class="card" style="border-color:var(${ok ? "--good" : "--warn"})"><b class="${ok ? "good" : ""}" style="${ok ? "" : "color:var(--warn)"}">${ok ? "Affidabile su questi dati" : "NON ancora affidabile"}</b>${list}<div class="foot" style="text-align:left;margin:8px 0 0">Il test confronta le previsioni con i risultati veri, non con le quote dei bookmaker: un mercato verificato è calibrato, non è per forza redditizio.</div></div>`;
 }
 function relBanner(f) {
   const b = f && f.bt;
   if (!b) return `<button class="rel nd" data-act="gotest"><b style="color:var(--warn)">? Non verificabile</b> · dati insufficienti per provare questo mercato sul passato. <small>Non usarlo per decidere.</small></button>`;
   const { checks, ok } = btChecks(b), dv = devOf(b);
-  if (ok) return `<button class="rel ok" data-act="gotest"><b class="good">✓ Verificato</b> su ${b.n} partite passate di questo campionato · scarto di calibrazione ${f1(dv)} pt. <small>Tocca per i dettagli.</small></button>`;
+  if (ok) return `<button class="rel ok" data-act="gotest"><b class="good">✓ Verificato</b> su ${b.n} partite passate di questo campionato · scarto massimo di calibrazione ${f1(dv)} pt. <small>Tocca per i dettagli.</small></button>`;
   const why = [];
   if (!checks[0][0]) why.push(`solo ${b.n} partite testate (ne servono 200)`);
-  if (!checks[1][0] || !checks[2][0]) why.push("non batte la previsione banale");
-  if (!checks[3][0]) why.push(dv == null ? "calibrazione non valutabile" : `probabilità sballate fino a ${f1(dv)} pt`);
+  if (!checks[1][0] || !checks[2][0]) why.push("non batte la previsione banale in modo netto");
+  if (!checks[3][0]) why.push(dv == null ? "calibrazione non valutabile" : `probabilità sballate fino a ${f1(dv)} pt oltre il margine casuale`);
   return `<button class="rel no" data-act="gotest"><b style="color:var(--warn)">✗ Non verificato</b> · ${why.join("; ")}. <small>Il valore qui sotto è solo indicativo: non usarlo per puntare. Tocca per i dettagli.</small></button>`;
 }
 const devOf = r => { const big = r.calib.filter(c => c.n >= 30); return big.length ? Math.max(...big.map(c => Math.abs(c.pred - c.real))) * 100 : null; };
@@ -670,7 +696,7 @@ function allCell(r, why) {
 function allHTML(rows) {
   const ok = rows.filter(x => x.b && btChecks(x.b).ok).length;
   return `<div class="card"><table><tr><th class="l">Mercato</th><th>Partite</th><th>Prima</th><th>Ora</th><th>Livello</th></tr>${rows.map(x => `<tr><td class="l">${MKT[x.mk]}</td><td>${x.b ? x.b.n : "–"}</td><td>${allCell(x.a)}</td><td>${allCell(x.b, 1)}</td><td>${x.b ? "×" + f2(x.b.beta) : "–"}</td></tr>`).join("")}</table>` +
-    `<div class="foot" style="text-align:left;margin:8px 0 0">✓ = tutti i criteri superati; il numero è lo scarto massimo di calibrazione (limite 5 pt). Prima = modello precedente, Ora = quello in uso. Sotto «Ora», se non supera, il motivo: pochi dati (meno di 200 partite), base (non batte la previsione banale), calibrazione (scarto oltre 5 pt). Livello = correzione applicata ai totali.</div></div>` +
+    `<div class="foot" style="text-align:left;margin:8px 0 0">✓ = tutti i criteri superati; il numero è lo scarto massimo di calibrazione. Prima = modello della versione precedente, Ora = quello in uso (più stabile e con il livello della stagione). Sotto «Ora», se non supera, il motivo: pochi dati (meno di 200 partite), base (non batte la previsione banale in modo netto), calibrazione (fascia sballata oltre il margine casuale). Livello = media della stagione attuale rispetto alla precedente.</div></div>` +
     `<div class="foot" style="text-align:left">Mercati che superano tutti i criteri: ${ok} su ${rows.length}.</div>`;
 }
 function viewTest() {
@@ -684,7 +710,7 @@ function viewTest() {
 function settingsHTML() {
   const d = S.data, cup = C().c.cup;
   const st = Object.entries(d.comps).map(([n, c]) => { const last = c.m.length ? Math.max(...c.m.map(r => r[0])) : null; return `<tr><td class="l">${esc(n)}</td><td>${c.m.length}</td><td>${last ? dstrY(last) : "—"}</td></tr>`; }).join("");
-  return `<div class="card"><label>Peso delle partite recenti · emivita ${halfNow()} giorni (${cup ? "coppe" : "campionati"})</label><input type="range" min="30" max="730" step="5" value="${halfNow()}" data-on="half"><small>Più basso = conta di più la forma recente. Predefiniti: 150 campionati, 365 coppe.</small></div>` +
+  return `<div class="card"><label>Peso delle partite recenti · emivita ${halfNow()} giorni (${cup ? "coppe" : "campionati"})</label><input type="range" min="30" max="730" step="5" value="${halfNow()}" data-on="half"><small>Più basso = conta di più la forma recente. Predefiniti: 150 campionati, 365 coppe.</small>${halfNow() === (cup ? 365 : 150) ? "" : `<button class="btn sec" data-act="halfreset" style="margin:10px 0 0">Ripristina il predefinito (${cup ? 365 : 150})</button>`}</div>` +
     `<div class="card"><label>Stato dati</label><table><tr><th class="l">Competizione</th><th>Partite</th><th>Ultima</th></tr>${st}</table><div class="foot" style="text-align:left;margin:8px 0 0">Ultimo controllo: ${fmtDT(d.updated)} · ultimo riuscito: ${d.last_ok ? fmtDT(d.last_ok) : "mai"}</div></div>` +
     `<button class="btn sec" data-act="export">Esporta i dati (file per analisi)</button><button class="btn sec" data-act="reload">Ricarica i dati</button><button class="btn sec" data-act="logout">Blocca e dimentica la password</button>`;
 }
@@ -725,11 +751,12 @@ document.addEventListener("click", e => {
   const a = t.dataset.act, v = t.dataset.v;
   if (a === "mk" || a === "mkM" || a === "mkS" || a === "mkT") setMk(v);
   else if (a === "scope") { S.scope = v; render(); }
+  else if (a === "halfreset") { const k = C().c.cup ? "cup" : "league"; S.half[k] = k === "cup" ? 365 : 150; LS.set(k === "cup" ? "hc" : "hl", S.half[k]); render(); }
   else if (a === "gotest") { S.tab = "test"; LS.set("tab", S.tab); render(); window.scrollTo(0, 0); }
   else if (a === "open") { S.sel = +t.dataset.i; S.inp = { T: {}, H: {}, A: {} }; S.tab = "analisi"; LS.set("tab", S.tab); render(); window.scrollTo(0, 0); }
   else if (a === "runbt") {
     const box = $("#btres"); box.innerHTML = '<div class="card">Calcolo in corso…</div>';
-    setTimeout(() => { const cc = C(); S.bt[btKey()] = backtest(cc.rows, S.mk, halfNow(), cc.c.cup) || "x"; box.innerHTML = btHTML(S.bt[btKey()]); }, 40);
+    setTimeout(() => { const cc = C(); S.bt[btKey()] = backtest(cc.rows, S.mk, halfNow(), true) || "x"; box.innerHTML = btHTML(S.bt[btKey()]); }, 40);
   } else if (a === "runall") {
     const box = $("#btall"), cc = C(), key = S.comp + "|" + halfNow(), rows = [];
     let k = 0;
@@ -738,7 +765,7 @@ document.addEventListener("click", e => {
       const mk = cc.avail[k];
       box.innerHTML = `<div class="card">Calcolo in corso… ${MKT[mk]} (${k + 1}/${cc.avail.length})</div>`;
       setTimeout(() => {
-        const a = backtest(cc.rows, mk, halfNow(), cc.c.cup, 0.4, 10, "base"), b = backtest(cc.rows, mk, halfNow(), cc.c.cup);
+        const a = backtest(cc.rows, mk, halfNow(), cc.c.cup, 0.4, 10, "old"), b = backtest(cc.rows, mk, halfNow(), true);
         rows.push({ mk, a, b }); S.bt[S.comp + "|" + mk + "|" + halfNow()] = b || "x"; k++; next();
       }, 30);
     };
