@@ -82,6 +82,25 @@ input[type=range]{width:100%;height:36px}
 p{margin:6px 0}
 ul.risk{margin:4px 0 0;padding-left:18px}ul.risk li{margin:0 0 6px}
 textarea{width:100%;margin-top:8px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--txt);font-size:13px;padding:8px}
+.fgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 8px}.fgrid1{margin:0 0 10px}
+.seg.g3 button{height:54px;line-height:1.2;font-size:14px}.seg.g3 button small{display:block;font-size:11px;color:var(--mut)}.seg button.on small{color:#04101f}
+.pl{padding:12px 12px 10px}
+.ptop{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--mut)}
+.pm{margin:4px 0 2px;color:var(--mut);font-size:14px}
+.ptt{font-size:17px;font-weight:600;line-height:1.35;margin:2px 0 10px}
+.tag{display:inline-block;vertical-align:middle;font-size:10px;font-weight:700;letter-spacing:.4px;padding:2px 7px;border-radius:8px;border:1px solid var(--line);white-space:nowrap}
+.tag.ok{color:var(--good);border-color:var(--good)}.tag.no{color:var(--warn);border-color:var(--warn)}.tag.mu{color:var(--acc);border-color:var(--acc)}
+.nums{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center}
+.nums div{background:var(--bg);border-radius:10px;padding:7px 2px}
+.nums small{display:block;font-size:10px;letter-spacing:.4px;text-transform:uppercase}
+.nums b{font-size:21px;font-variant-numeric:tabular-nums}
+.why{font-size:12px;color:var(--mut);margin-top:9px;line-height:1.45}
+.pl details{margin:10px 0 0}.pl details .card{background:var(--bg);margin:0;font-size:13px}
+.lad{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;text-align:center;margin:6px 0 4px}
+.lc{border:1px solid var(--line);border-radius:8px;padding:5px 0;font-variant-numeric:tabular-nums}
+.lc small{display:block;font-size:11px}.lc b{display:block;font-size:15px}.lc span{display:block;font-size:11px;color:var(--mut)}
+.lc.main{border-color:var(--acc)}.lc.un b,.lc.un small{color:var(--mut);opacity:.75}
+.pqo{font-size:13px;margin:4px 0 8px;line-height:1.5}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -94,7 +113,7 @@ textarea{width:100%;margin-top:8px;border-radius:10px;border:1px solid var(--lin
 <nav id="nav">
   <button data-tab="partite"><i>📅</i>Partite</button>
   <button data-tab="analisi"><i>🎯</i>Analisi</button>
-  <button data-tab="matchup"><i>⚔️</i>Matchup</button>
+  <button data-tab="matchup"><i>⭐</i>Giocate</button>
   <button data-tab="squadra"><i>👕</i>Squadra</button>
   <button data-tab="test"><i>✅</i>Affidabilità</button>
 </nav>
@@ -250,31 +269,8 @@ function history(rows, team, mk, n) {
 // prova sul passato: ogni partita prevista usando SOLO quelle giocate prima
 // variant: "new" = modello attuale (attacco/difesa, ritorno verso la media k=16, livello di stagione)
 //          "old" = modello della versione precedente (casa/trasferta, k=4, correzione di livello dai residui)
-function backtest(rows, mk, half, pooled, start = 0.4, step = 10, variant = "new") {
-  const hi = 2 * mk, ai = hi + 1, old = variant === "old";
-  const d = rows.filter(r => r.x[hi] != null && r.x[ai] != null).sort((p, q) => p.day - q.day);
-  const tot = d.map(r => r.x[hi] + r.x[ai]);
-  const out = [], wd = 0.5 ** (1 / 100);
-  let sR = 0, sM = 0, lastRaw = 0, lvl = 1;
-  const beta = raw => { const pr = 30 * raw; return Math.min(1.25, Math.max(0.8, (sR + pr) / (sM + pr))); };   // solo modello precedente
-  for (let i = Math.floor(d.length * start); i < d.length; i += step) {
-    const f = old ? fit(d.slice(0, i), mk, half, pooled, 4, true, null) : fit(d.slice(0, i), mk, half, true);
-    if (!f) continue;
-    lvl = f.lvl;
-    for (let j = i; j < Math.min(i + step, d.length); j++) {
-      const h = d[j].h, a = d[j].a;
-      if (!f.rates[h] || !f.rates[a]) continue;
-      let [mH, mA] = expected(f, h, a);
-      const raw = mH + mA;
-      if (old) { const b = beta(raw); mH *= b; mA *= b; }
-      const line = Math.floor(mH + mA) + 0.5;
-      const p = overProb(conv(nbPmf(mH, f.rH), nbPmf(mA, f.rA)), line).over;
-      let s = 0, c = 0;
-      for (let q = 0; q < j; q++) { s += tot[q]; if (tot[q] > line) c++; }
-      out.push({ mu: mH + mA, real: tot[j], base: s / j, p, pb: c / j, y: tot[j] > line ? 1 : 0 });
-      sR = sR * wd + tot[j]; sM = sM * wd + raw; lastRaw = raw;
-    }
-  }
+// riepilogo di una prova sul passato (totale, casa o ospite): errore, log-loss contro la previsione banale, calibrazione
+function btSumm(out) {
   if (out.length < 30) return null;
   const clip = p => Math.min(0.98, Math.max(0.02, p));
   const lossOf = (p, y) => -(y * Math.log(clip(p)) + (1 - y) * Math.log(1 - clip(p)));
@@ -287,7 +283,56 @@ function backtest(rows, mk, half, pooled, start = 0.4, step = 10, variant = "new
   calib.forEach(c => { if (c.n) { c.pred /= c.n; c.real /= c.n; c.se = Math.sqrt(c.pred * (1 - c.pred) / c.n); } });
   return { n: out.length, maeModel: mean(out.map(r => Math.abs(r.mu - r.real))), maeBase: mean(out.map(r => Math.abs(r.base - r.real))),
            llModel: ll("p"), llBase: ll("pb"), z: se > 0 ? mdl / se : 0, calib: calib.filter(c => c.n > 0),
-           bias: mean(out.map(r => r.real)) / mean(out.map(r => r.mu)) - 1, beta: old ? beta(lastRaw) : lvl };
+           bias: mean(out.map(r => r.real)) / mean(out.map(r => r.mu)) - 1 };
+}
+const LADE = [0, 0.2, 0.35, 0.5, 0.65, 0.8, 1];   // fasce di probabilità Over per controllare anche le linee vicine alla centrale
+function backtest(rows, mk, half, pooled, start = 0.4, step = 10, variant = "new") {
+  const hi = 2 * mk, ai = hi + 1, old = variant === "old";
+  const d = rows.filter(r => r.x[hi] != null && r.x[ai] != null).sort((p, q) => p.day - q.day);
+  const tot = d.map(r => r.x[hi] + r.x[ai]), one = { H: d.map(r => r.x[hi]), A: d.map(r => r.x[ai]) };
+  const out = [], outS = { H: [], A: [] }, wd = 0.5 ** (1 / 100), lad = { T: [], H: [], A: [] };
+  for (const k of ["T", "H", "A"]) for (let b = 0; b < LADE.length - 1; b++) lad[k].push({ n: 0, pred: 0, real: 0 });
+  let sR = 0, sM = 0, lastRaw = 0, lvl = 1;
+  const beta = raw => { const pr = 30 * raw; return Math.min(1.25, Math.max(0.8, (sR + pr) / (sM + pr))); };   // solo modello precedente
+  for (let i = Math.floor(d.length * start); i < d.length; i += step) {
+    const f = old ? fit(d.slice(0, i), mk, half, pooled, 4, true, null) : fit(d.slice(0, i), mk, half, true);
+    if (!f) continue;
+    lvl = f.lvl;
+    for (let j = i; j < Math.min(i + step, d.length); j++) {
+      const h = d[j].h, a = d[j].a;
+      if (!f.rates[h] || !f.rates[a]) continue;
+      let [mH, mA] = expected(f, h, a);
+      const raw = mH + mA;
+      if (old) { const b = beta(raw); mH *= b; mA *= b; }
+      const pH = nbPmf(mH, f.rH), pA = nbPmf(mA, f.rA), pT = conv(pH, pA);
+      const line = Math.floor(mH + mA) + 0.5;
+      const p = overProb(pT, line).over;
+      let s = 0, c = 0;
+      for (let q = 0; q < j; q++) { s += tot[q]; if (tot[q] > line) c++; }
+      out.push({ mu: mH + mA, real: tot[j], base: s / j, p, pb: c / j, y: tot[j] > line ? 1 : 0 });
+      if (!old) {
+        for (const [k, mu, pmf, v] of [["T", mH + mA, pT, tot], ["H", mH, pH, one.H], ["A", mA, pA, one.A]]) {
+          const ln = Math.floor(mu) + 0.5;
+          if (k !== "T") {   // stessa prova sul valore di una sola squadra (Casa / Ospite)
+            let s2 = 0, c2 = 0;
+            for (let q = 0; q < j; q++) { s2 += v[q]; if (v[q] > ln) c2++; }
+            outS[k].push({ mu, real: v[j], base: s2 / j, p: overProb(pmf, ln).over, pb: c2 / j, y: v[j] > ln ? 1 : 0 });
+          }
+          for (let z = -3; z <= 3; z++) {   // calibrazione anche sulle linee vicine alla centrale: le giocate proposte usano linee diverse
+            const L = ln + z; if (L < 0) continue;
+            const po = overProb(pmf, L).over; let b = 0; while (b < LADE.length - 2 && po > LADE[b + 1]) b++;
+            const x = lad[k][b]; x.n++; x.pred += po; x.real += v[j] > L ? 1 : 0;
+          }
+        }
+      }
+      sR = sR * wd + tot[j]; sM = sM * wd + raw; lastRaw = raw;
+    }
+  }
+  const T = btSumm(out);
+  if (!T) return null;
+  T.beta = old ? beta(lastRaw) : lvl;
+  if (!old) { T.sc = { H: btSumm(outS.H), A: btSumm(outS.A) }; T.lad = lad; }
+  return T;
 }
 /*CORE-END*/
 
@@ -309,9 +354,10 @@ const dstrY = d => dstr(d) + "/" + String(dayDate(d).getUTCFullYear()).slice(2);
 const fmtDT = iso => { try { return new Date(iso).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }); } catch (e) { return iso; } };
 const FOOT = '<div class="foot">Stime probabilistiche, non certezze. Gioco vietato ai minori e può causare dipendenza.</div>';
 
-const APP_VER = "2026-12-06 · modello 2 · registro prove";
+const APP_VER = "2026-12-07 · modello 2 · giocate";
 const S = { data: null, comp: null, tab: LS.get("tab", "partite"), mk: LS.get("mk", 0), half: { league: LS.get("hl", 150), cup: LS.get("hc", 365) },
             day: null, sel: null, home: null, away: null, ref: "", scope: "T", inp: { T: {}, H: {}, A: {} }, team: null, bt: {}, btAll: {} };
+Object.assign(S, { mv: LS.get("mv", "g"), gc: null, gd: null, gm: -1, gt: 0, gs: "*", go: "p", gv: false, gg: null, gn: 30, plays: [] });
 const CC = {};
 function ccOf(name) {
   if (!CC[name]) { const c = S.data.comps[name], rows = prep(c); CC[name] = { c, rows, avail: availMarkets(rows), fits: new Map() }; }
@@ -319,15 +365,16 @@ function ccOf(name) {
 }
 const C = () => ccOf(S.comp);
 const halfNow = () => S.half[C().c.cup ? "cup" : "league"];
-function getFit(mk) {
-  const cc = C(), key = mk + "|" + halfNow();
+function getFitFor(cc, mk) {
+  const half = cc.c.cup ? S.half.cup : S.half.league, key = mk + "|" + half;
   if (!cc.fits.has(key)) {
-    const f = fit(cc.rows, mk, halfNow(), true);
-    if (f) f.bt = backtest(cc.rows, mk, halfNow(), true);   // il verdetto sul passato serve ai badge
+    const f = fit(cc.rows, mk, half, true);
+    if (f) f.bt = backtest(cc.rows, mk, half, true);   // il verdetto sul passato serve ai badge
     cc.fits.set(key, f);
   }
   return cc.fits.get(key);
 }
+const getFit = mk => getFitFor(C(), mk);
 const empty = msg => `<div class="card warn">${msg}</div>`;
 // verdetto del backtest per un mercato (solo se già calcolato: nessun costo extra) -> "ok" | "no" | "nd" | null
 function relOf(mk) {
@@ -421,12 +468,12 @@ function fillAnalisi() {
   const ref = (S.mk === 2 || S.mk === 4) ? S.ref : "";
   const D = dist(f, home, away, ref);
   const nH = f.rates[home].n, nA = f.rates[away].n;
-  top.innerHTML = relBanner(f) + `<div class="big"><div><span>${esc(home)}</span><b>${f2(D.muH)}</b></div><div class="t"><span>Totale</span><b>${f2(D.muT)}</b></div><div><span>${esc(away)}</span><b>${f2(D.muA)}</b></div></div>` +
+  top.innerHTML = relBanner(f, S.scope) + `<div class="big"><div><span>${esc(home)}</span><b>${f2(D.muH)}</b></div><div class="t"><span>Totale</span><b>${f2(D.muT)}</b></div><div><span>${esc(away)}</span><b>${f2(D.muA)}</b></div></div>` +
     `<div class="foot" style="margin:0 0 10px;text-align:left">Partite pesate: ${esc(home)} ${f1(nH)} · ${esc(away)} ${f1(nA)}${Math.min(nH, nA) < 6 ? ' <span class="bad">— poche: stima poco affidabile</span>' : ""}${cc.c.cup ? " · modello per coppe" : ""}</div>`;
   const sc = S.scope, pmf = sc === "T" ? D.pT : sc === "H" ? D.pH : D.pA, mu = sc === "T" ? D.muT : sc === "H" ? D.muH : D.muA;
   const I = S.inp[sc], line = parseNum(I.line) ?? (Math.floor(mu) + 0.5), qo = parseNum(I.qo), qu = parseNum(I.qu);
   const P = overProb(pmf, line), cond = P.over + P.under, intLine = Number.isInteger(line);
-  const vf = !!(f.bt && btChecks(f.bt).ok);   // colori verde/rosso del valore solo se il mercato è verificato
+  const vo = verOf(f, sc, P.over), vf = vo.ok;   // colori verde/rosso del valore solo se il mercato è verificato per questo ambito e per questa fascia di probabilità
   // avviso: linea del book lontana dal modello o valore troppo alto = quasi sempre un mercato definito in modo diverso (es. tiri bloccati esclusi) o informazioni che il modello non ha
   const far = parseNum(I.line) != null && Math.abs(line - mu) > 0.5 * sdPmf(pmf);
   const hiEv = Math.max(qo > 1 ? P.over * qo + P.push - 1 : -9, qu > 1 ? P.under * qu + P.push - 1 : -9) > 0.15;
@@ -438,7 +485,7 @@ function fillAnalisi() {
     const ev = q ? p * q + P.push - 1 : null;
     return `<tr><td class="l">${name} ${f1(line).replace(",0", "")}</td><td>${pc(p)}</td><td>${fair < 999 ? f2(fair) : "—"}</td><td>${q ? f2(q) : "–"}</td><td class="${ev == null ? "" : !vg ? "mut" : ev > 0 ? "good" : "bad"}">${ev == null ? "" : sg(ev * 100) + "%"}</td></tr>`;
   };
-  res.innerHTML = `<div class="card"><table><tr><th class="l">Lato</th><th>Prob.</th><th>Quota giusta</th><th>Quota book</th><th>Valore</th></tr>${row("Over", P.over, qo)}${row("Under", P.under, qu)}${intLine ? `<tr><td class="l">Pari (rimborso)</td><td>${pc(P.push)}</td><td></td><td></td><td></td></tr>` : ""}</table><div class="foot" style="margin:8px 0 0;text-align:left">Valore = prob. × quota − 1: positivo se la quota del book è più alta di quella giusta. Meglio linee .5${vf ? "" : '<br><span style="color:var(--warn)">Mercato non verificato: valore in grigio, solo indicativo.</span>'}</div></div>` +
+  res.innerHTML = `<div class="card"><table><tr><th class="l">Lato</th><th>Prob.</th><th>Quota giusta</th><th>Quota book</th><th>Valore</th></tr>${row("Over", P.over, qo)}${row("Under", P.under, qu)}${intLine ? `<tr><td class="l">Pari (rimborso)</td><td>${pc(P.push)}</td><td></td><td></td><td></td></tr>` : ""}</table><div class="foot" style="margin:8px 0 0;text-align:left">Valore = prob. × quota − 1: positivo se la quota del book è più alta di quella giusta. Meglio linee .5${vf ? "" : '<br><span style="color:var(--warn)">' + vo.why + ': valore in grigio, solo indicativo.</span>'}</div></div>` +
     (oddLine ? `<div class="card warn"><b>Linea non supportata</b><br>Le linee .25 e .75 (rimborso a metà) non sono modellate: usa linee .5 o intere.</div>` : "") +
     (sus ? `<div class="card warn"><b>⚠ Controlla il mercato prima di fidarti</b><br>${far ? `La linea del book (${f1(line).replace(",0", "")}) è lontana dal modello (${f1(mu)}). ` : ""}${hiEv ? "Un valore sopra +15% è molto raro. " : ""}Di solito vuol dire che il book misura una cosa diversa (per esempio tiri bloccati esclusi) o che sa qualcosa che il modello non sa (formazioni, assenti). Valore in grigio.</div>` : "") +
     ((!oddLine && (qo > 1 || qu > 1)) ? `<div class="card"><label>Registro prove · giocata finta da 1 unità</label><div style="display:flex;gap:8px">${qo > 1 ? `<button class="btn sec" style="flex:1;margin:0" data-act="logadd" data-v="O">＋ Over @ ${f2(qo)}</button>` : ""}${qu > 1 ? `<button class="btn sec" style="flex:1;margin:0" data-act="logadd" data-v="U">＋ Under @ ${f2(qu)}</button>` : ""}</div><small>Si chiude da sola quando la partita compare nei dati. Risultati in Affidabilità → Registro.</small></div>` : "");
@@ -505,15 +552,15 @@ function refInfo(f, ref) {
   return { name: ref, n, avg: n ? s / n : null, lg: f.totMean, fac };
 }
 
-function analyse(f, home, away, ref, day) {
+function analyse(f, home, away, ref, day, lite) {
   const D = dist(f, home, away, ref), lgT = f.lgH + f.lgA, vs = pctv(D.muT, lgT), lc = Math.floor(D.muT) + 0.5;
   const A = { f, home, away, ref, day, D, lgT, vs, lc, P: overProb(D.pT, lc) };
   A.lv = { H: level(f, home, "H"), A: level(f, away, "A") };
   A.sim = { H: vsSimilar(f, home, away), A: vsSimilar(f, away, home) };
   A.form = { H: formOf(f, home), A: formOf(f, away) };
-  A.h2h = h2hOf(f, home, away);
-  A.rest = day == null ? null : { H: restInfo(home, day), A: restInfo(away, day) };
-  A.refi = (f.mk === 2 || f.mk === 4) ? refInfo(f, ref) : null;
+  A.h2h = lite ? [] : h2hOf(f, home, away);
+  A.rest = (lite || day == null) ? null : { H: restInfo(home, day), A: restInfo(away, day) };
+  A.refi = (!lite && (f.mk === 2 || f.mk === 4)) ? refInfo(f, ref) : null;
   const dir = Math.sign(vs), nmin = Math.min(f.rates[home].n, f.rates[away].n);
   const ft = [A.form.H, A.form.A].filter(Boolean).map(x => x.last[0] + x.last[1]);
   A.formVs = ft.length === 2 ? pctv(mean(ft), lgT) : null;
@@ -637,8 +684,237 @@ function claudeText(A) {
   return o.join("\n");
 }
 
-// ---------- Matchup ----------
+// ---------- Giocate: le tendenze più solide del giorno, con linea, probabilità e quota minima da cercare ----------
+// Senza le quote del bookmaker non si può dire se una giocata convenga: qui si vede dove il modello ha una tendenza chiara
+// e quanto deve pagare il book per dare un vantaggio del 5% (quota giusta × 1,05). Il confronto con la quota vera lo fai tu.
+const PTHR = [0.55, 0.60, 0.65, 0.70, 0.75];
+const dayLab = d => { const t = todayIdx(); return (d === t ? "Oggi " : d === t + 1 ? "Domani " : DOW[dayDate(d).getUTCDay()] + " ") + dstr(d); };
+// numeri e controlli di solidità per Totale / Casa / Ospite (il totale riusa quelli di analyse)
+function scopeInfo(A, sc) {
+  A.si = A.si || {};
+  if (A.si[sc]) return A.si[sc];
+  const f = A.f, D = A.D;
+  let r;
+  if (sc === "T") r = { mu: D.muT, pmf: D.pT, lg: A.lgT, vs: A.vs, cv: A.cv, checks: A.checks, stars: A.stars };
+  else {
+    const H = sc === "H", mu = H ? D.muH : D.muA, pmf = H ? D.pH : D.pA, lg = H ? f.lgH : f.lgA, avg = (f.lgH + f.lgA) / 2;
+    const vs = pctv(mu, lg), dir = Math.sign(vs), cv = mu > 0 ? sdPmf(pmf) / mu : 9, nmin = Math.min(f.rates[A.home].n, f.rates[A.away].n);
+    const own = H ? A.form.H : A.form.A, opp = H ? A.form.A : A.form.H;   // produzione recente della squadra + concessione recente dell'altra
+    const formVs = own && opp ? pctv((own.last[0] + opp.last[1]) / 2, avg) : null;
+    const so = H ? A.sim.H : A.sim.A, sp = H ? A.sim.A : A.sim.H;
+    const st = [so.rows.length >= 2 ? so.avgSim[0] : null, sp.rows.length >= 2 ? sp.avgSim[1] : null].filter(x => x != null);
+    const simVs = st.length ? pctv(mean(st), avg) : null;
+    const checks = [
+      [nmin >= 10, `Almeno 10 partite pesate per squadra (qui ${f1(nmin)})`],
+      [Math.abs(vs) >= 8, `Scarto dalla media di almeno 8% (qui ${sg(vs, 1)}%)`],
+      [formVs != null && dir !== 0 && Math.sign(formVs) === dir, formVs == null ? "Forma ultime 5: dati insufficienti" : `Forma delle ultime 5 nella stessa direzione (${sg(formVs, 1)}% sulla media)`],
+      [simVs != null && dir !== 0 && Math.sign(simVs) === dir, simVs == null ? "Contro avversari simili: dati insufficienti" : `Contro avversari simili la tendenza è la stessa (${sg(simVs, 1)}% sulla media)`],
+      [cv <= 0.3, `Statistica poco variabile (scarto tipico ${Math.round(cv * 100)}% della media, soglia 30%)`]
+    ];
+    r = { mu, pmf, lg, vs, cv, checks, stars: checks.filter(c => c[0]).length };
+  }
+  A.si[sc] = r;
+  return r;
+}
+// attacco di una squadra e difesa dell'altra spingono entrambi nella direzione della giocata
+function netOf(A, sc, side) {
+  const L = A.lv, ok = x => side === "O" ? x >= 1.05 : x <= 0.95;
+  const aH = L.H.f / L.H.lgF, gA = L.A.a / L.A.lgA, aA = L.A.f / L.A.lgF, gH = L.H.a / L.H.lgA;
+  return sc === "H" ? ok(aH) && ok(gA) : sc === "A" ? ok(aA) && ok(gH) : ok(aH) && ok(gA) && ok(aA) && ok(gH);
+}
+const gioSig = (cc, day) => day + "|" + (cc.c.cup ? S.half.cup : S.half.league);
+const gioNeeds = (name, day) => { const cc = ccOf(name); return !(cc.gDone && cc.gDone.has(gioSig(cc, day))); };
+function gioPrep(name, day) {   // parte pesante (adattamento + prova sul passato + analisi): una volta sola per competizione e giorno
+  const cc = ccOf(name), sig = gioSig(cc, day);
+  cc.gA = cc.gA || new Map(); cc.gDone = cc.gDone || new Set();
+  if (cc.gDone.has(sig)) return;
+  cc.c.fx.forEach((m, i) => {
+    if (m[0] !== day || m[2] === m[3]) return;
+    for (const mk of cc.avail) {
+      const f = getFitFor(cc, mk);
+      if (!f || !f.rates[m[2]] || !f.rates[m[3]]) continue;
+      const key = sig + "|" + i + "|" + mk;
+      if (!cc.gA.has(key)) cc.gA.set(key, analyse(f, m[2], m[3], "", m[0], true));
+    }
+  });
+  cc.gDone.add(sig);
+}
+// una giocata = tendenza (sopra/sotto la media) + la linea più impegnativa che regge la probabilità T
+function mkPlay(A, sc, T, comp, i, m) {
+  const I = scopeInfo(A, sc);
+  if (!(I.mu > 0) || Math.abs(I.vs) < 3) return null;
+  const side = I.vs > 0 ? "O" : "U";
+  let acc = 0; const cd = I.pmf.map(x => (acc += x));
+  let k = -1;
+  if (side === "O") { for (let j = cd.length - 1; j >= 0; j--) if (cd[j] <= 1 - T + 1e-9) { k = j; break; } }
+  else { for (let j = 0; j < cd.length; j++) if (cd[j] >= T - 1e-9) { k = j; break; } }
+  if (k < 0) return null;
+  const po = 1 - cd[k], p = side === "O" ? po : cd[k];
+  if (!(p > 0)) return null;
+  const V = verOf(A.f, sc, po);
+  return { comp, i, day: m[0], time: m[1], home: m[2], away: m[3], mk: A.f.mk, sc, side, line: k + 0.5, p, po, fair: 1 / p, mu: I.mu, lg: I.lg, vs: I.vs, cv: I.cv,
+           stars: I.stars, checks: I.checks, pmf: I.pmf, f: A.f, A, ver: V.ok, why: V.why };
+}
+function gioPlays(ctx) {
+  const out = [], T = PTHR[S.gt] || PTHR[0];
+  for (const name of ctx.use) {
+    const cc = ccOf(name), sig = gioSig(cc, ctx.day);
+    cc.c.fx.forEach((m, i) => {
+      if (m[0] !== ctx.day || m[2] === m[3]) return;
+      for (const mk of cc.avail) {
+        if (S.gm >= 0 && mk !== S.gm) continue;
+        const A = cc.gA && cc.gA.get(sig + "|" + i + "|" + mk);
+        if (!A) continue;
+        for (const sc of ["T", "H", "A"]) {
+          if (S.gs !== "*" && sc !== S.gs) continue;
+          const pl = mkPlay(A, sc, T, name, i, m);
+          if (pl) out.push(pl);
+        }
+      }
+    });
+  }
+  return out;
+}
+const grp = p => p.stars >= 4 ? "hi" : p.stars === 3 ? "mid" : "lo";
+function playNote(pl) {
+  const A = pl.A, L = A.lv, o = [`attesi ${f1(pl.mu)} contro una media di ${f1(pl.lg)} (${dp(pl.vs)})`];
+  if (pl.sc === "H") o.push(`${esc(A.home)} in casa ne fa ${f1(L.H.f)} (${ordn(L.H.rf)}/${L.H.N}), ${esc(A.away)} fuori ne concede ${f1(L.A.a)} (${ordn(L.A.ra)}/${L.A.N})`);
+  else if (pl.sc === "A") o.push(`${esc(A.away)} fuori ne fa ${f1(L.A.f)} (${ordn(L.A.rf)}/${L.A.N}), ${esc(A.home)} in casa ne concede ${f1(L.H.a)} (${ordn(L.H.ra)}/${L.H.N})`);
+  o.push(pl.cv <= 0.3 ? `statistica stabile (±${Math.round(pl.cv * 100)}% partita su partita)` : `valori altalenanti (±${Math.round(pl.cv * 100)}% partita su partita)`);
+  if (!pl.ver) o.push(`<span style="color:var(--warn)">${pl.why}</span>`);
+  const s = o.join(" · ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function ladderHTML(pl) {
+  let h = "";
+  for (let z = -2; z <= 2; z++) {
+    const L = pl.line + z; if (L < 0.5) continue;
+    const P = overProb(pl.pmf, L), p = pl.side === "O" ? P.over : P.under;
+    if (!(p > 0.001)) continue;
+    const ok = verOf(pl.f, pl.sc, P.over).ok;
+    h += `<div class="lc${z === 0 ? " main" : ""}${ok ? "" : " un"}"><small>${f1(L)}</small><b>${pcn(p)}</b><span>≥ ${f2(Math.ceil(105 / p) / 100)}</span></div>`;
+  }
+  return `<div class="lad">${h}</div>`;
+}
+function playHTML(pl, k) {
+  const A = pl.A, who = pl.sc === "T" ? "totali" : esc(pl.sc === "H" ? pl.home : pl.away), sd = pl.side === "O" ? "Over" : "Under";
+  const title = `${sd} ${f1(pl.line)} ${MKT[pl.mk].toLowerCase()} ${who}`, net = netOf(A, pl.sc, pl.side), min = Math.ceil(105 / pl.p) / 100;
+  const checks = pl.checks.map(([o, t]) => `<div>${o ? '<span class="good">✓</span>' : '<span class="bad">✗</span>'} ${t}</div>`).join("");
+  return `<div class="card pl" data-k="${k}"><div class="ptop"><span>${esc(pl.time)} · ${esc(pl.comp)}</span>${stars(pl.stars)}</div>` +
+    `<div class="pm">${esc(pl.home)} – ${esc(pl.away)}</div>` +
+    `<div class="ptt">${title}${pl.ver ? ' <span class="tag ok">VERIFICATA</span>' : ' <span class="tag no">NON VERIFICATA</span>'}${net ? ' <span class="tag mu">INCROCIO</span>' : ""}</div>` +
+    `<div class="nums"><div><small>Probabilità</small><b>${pcn(pl.p)}</b></div><div><small>Quota giusta</small><b>${f2(pl.fair)}</b></div><div><small>Cerca almeno</small><b class="good">${f2(min)}</b></div></div>` +
+    `<div class="why">${playNote(pl)}</div>` +
+    `<details><summary>Stelle, altre linee e confronto con il book</summary><div class="card">` +
+    `<label>Perché ${pl.stars} ${pl.stars === 1 ? "stella" : "stelle"}</label>${checks}` +
+    `<label style="margin-top:12px">Altre linee · probabilità e quota minima da cercare</label>${ladderHTML(pl)}<small>In grigio: fasce di probabilità non confermate dalla prova sul passato.</small>` +
+    `<label style="margin-top:12px">Confronta con il book (stessa linea)</label><div class="in3" style="grid-template-columns:1fr 1fr"><div><label>Linea</label><input type="text" inputmode="decimal" data-pq="line" value="${f1(pl.line)}"></div><div><label>Quota ${sd}</label><input type="text" inputmode="decimal" data-pq="q" placeholder="—"></div></div>` +
+    `<div class="pqo"></div><button class="btn sec pqb" data-act="plog" hidden></button>` +
+    `<button class="btn sec" data-act="gopen" data-k="${k}" style="margin:0">Apri l'analisi completa ›</button></div></details></div>`;
+}
+// valore di una giocata per la linea e la quota scritte nella scheda (stesse regole e stesso avviso dell'Analisi)
+function pqCalc(card, pl) {
+  const line = parseNum(card.querySelector('[data-pq="line"]').value), q = parseNum(card.querySelector('[data-pq="q"]').value);
+  if (line == null || line < 0) return null;
+  const P = overProb(pl.pmf, line), cond = P.over + P.under, p = pl.side === "O" ? P.over : P.under;
+  const odd = Math.abs(line * 2 - Math.round(line * 2)) > 1e-9, far = Math.abs(line - pl.mu) > 0.5 * sdPmf(pl.pmf);
+  const ev = q > 1 ? p * q + P.push - 1 : null, sus = far || (ev != null && ev > 0.15), vo = verOf(pl.f, pl.sc, P.over);
+  return { line, q, P, p, odd, far, ev, sus, vf: vo.ok, vo, fair: p > 0 ? cond / p : Infinity };
+}
+function pqShow(card) {
+  const pl = S.plays[+card.dataset.k], out = card.querySelector(".pqo"), btn = card.querySelector(".pqb");
+  if (!pl) return;
+  const r = pqCalc(card, pl);
+  btn.hidden = true; btn.textContent = "";
+  if (!r) { out.innerHTML = '<span class="bad">Linea non valida</span>'; return; }
+  const sd = pl.side === "O" ? "Over" : "Under";
+  let h = `${sd} ${f1(r.line).replace(",0", "")}: probabilità <b>${pc(r.p)}</b> · quota giusta <b>${r.p > 0 ? f2(r.fair) : "—"}</b>`;
+  if (r.odd) h += `<div class="bad">Linea non supportata: le linee .25 e .75 (rimborso a metà) non sono modellate. Usa linee .5 o intere.</div>`;
+  else if (r.q > 1) {
+    const vg = r.vf && !r.sus;
+    h += `<div style="margin-top:4px">Valore <b class="${!vg ? "mut" : r.ev > 0 ? "good" : "bad"}">${sg(r.ev * 100)}%</b>${vg && r.ev >= 0.05 ? ' <span class="tag ok">VALORE</span>' : ""}</div>`;
+    if (r.sus) h += `<div style="color:var(--warn);margin-top:4px"><b>⚠ Controlla il mercato prima di fidarti</b><br>${r.far ? `La linea (${f1(r.line).replace(",0", "")}) è lontana dal modello (${f1(pl.mu)}). ` : ""}${r.ev > 0.15 ? "Un valore sopra +15% è molto raro. " : ""}Di solito vuol dire che il book misura una cosa diversa (per esempio tiri bloccati esclusi) o che sa qualcosa che il modello non sa (formazioni, assenti). Valore in grigio.</div>`;
+    else if (!r.vf) h += `<div class="mut" style="margin-top:4px"><small>${r.vo.why}: valore solo indicativo.</small></div>`;
+    btn.hidden = false; btn.textContent = `＋ Registra ${sd} @ ${f2(r.q)} (giocata finta)`;
+  }
+  out.innerHTML = h;
+}
+function logPlay(card) {
+  const pl = S.plays[+card.dataset.k];
+  if (!pl) return "Niente da registrare";
+  const r = pqCalc(card, pl);
+  if (!r || !(r.q > 1)) return "Inserisci prima la quota";
+  if (r.odd) return "Linea non supportata";
+  return logPush({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), t0: todayIdx(), comp: pl.comp, home: pl.home, away: pl.away, day: pl.day,
+                   mk: pl.mk, sc: pl.sc, line: r.line, side: pl.side, q: r.q, p: r.p, pu: r.P.push, ev: r.ev, ver: !!r.vf, sus: !!r.sus, ref: "" });
+}
+function viewGiocate() {
+  const names = Object.keys(S.data.comps).filter(n => { const cc = ccOf(n); return cc.avail.length && cc.c.fx.length; });
+  if (!names.length) return empty("Nessuna partita in calendario nei prossimi giorni.") + FOOT;
+  const sel = S.gc === "*" || names.includes(S.gc) ? S.gc : (names.includes(S.comp) ? S.comp : "*");
+  const use = sel === "*" ? names : [sel];
+  const days = [...new Set(use.flatMap(n => ccOf(n).c.fx.map(x => x[0])))].sort((a, b) => a - b);
+  if (!days.includes(S.gd)) S.gd = days.find(d => d >= todayIdx()) ?? days[days.length - 1];
+  S.gctx = { use, day: S.gd };
+  const adv = S.gs !== "*" || S.go !== "p" || S.gv;
+  const o = (v, l, on) => `<option value="${v}"${on ? " selected" : ""}>${l}</option>`, fl = (on, lab, opts) => `<div><label>${lab}</label><select data-on="${on}">${opts}</select></div>`;
+  let h = `<div class="foot" style="text-align:left;margin:0 0 8px">Tendenze del modello rispetto alla media. Senza le quote del book non dico se conviene: confronta con «Cerca almeno».</div>` +
+    `<details><summary>Come leggere le giocate e le stelle</summary><div class="card">` +
+    `<p><b>Linea.</b> Per ogni partita e statistica il modello guarda se il valore atteso è sopra o sotto la media del campionato (almeno 3%) e sceglie il lato Over o Under di quella tendenza. La linea proposta è la più impegnativa che regge almeno la probabilità scelta in «Sicurezza linea».</p>` +
+    `<p><b>Cerca almeno.</b> È la quota giusta più il 5%. Se il book paga di più per la stessa linea, secondo il modello c'è un vantaggio; se paga meno, no. Il confronto lo fai tu con la quota vera, anche dentro la scheda.</p>` +
+    `<p><b>Stelle.</b> Misurano quanto è solida la tendenza, non quanto è probabile la giocata. Una stella per ogni controllo superato: almeno 10 partite pesate per squadra; scarto dalla media di almeno 8%; forma delle ultime 5 nella stessa direzione; stessa tendenza contro avversari simili; statistica poco variabile (scarto tipico sotto il 30% della media). Solide = 4-5, Medie = 3, Incerte = 0-2.</p>` +
+    `<p><b>Verificata.</b> Il mercato ha superato la prova sul passato per quell'ambito (Totale, Casa o Ospite) e la probabilità cade in una fascia risultata calibrata. Senza l'etichetta la probabilità è solo indicativa. Anche con l'etichetta un mercato calibrato non è per forza redditizio: lo dice solo il Registro prove.</p>` +
+    `<p><b>Incrocio.</b> Attacco di una squadra e difesa dell'altra spingono nella direzione della giocata (almeno 5% dalla media).</p></div></details>` +
+    `<div class="fgrid">` +
+    fl("gc", "Torneo", o("*", "Tutte", sel === "*") + names.map(n => o(esc(n), esc(n), sel === n)).join("")) +
+    fl("gd", "Giorno", days.map(d => o(d, dayLab(d), d === S.gd)).join("")) +
+    fl("gm", "Statistica", o(-1, "Tutte", S.gm < 0) + MKT.map((n, i) => o(i, n, S.gm === i)).join("")) +
+    fl("gt", "Sicurezza linea", PTHR.map((t, i) => o(i, "almeno " + Math.round(t * 100) + "%", S.gt === i)).join("")) +
+    `</div><details${adv ? " open" : ""}><summary>Altri filtri${adv ? " (attivi)" : ""}</summary><div class="card"><div class="fgrid">` +
+    fl("gs", "Ambito", [["*", "Tutti"], ["T", "Totale"], ["H", "Casa"], ["A", "Ospite"]].map(([v, l]) => o(v, l, S.gs === v)).join("")) +
+    fl("go", "Ordina per", o("p", "Probabilità", S.go === "p") + o("t", "Tendenza", S.go === "t")) +
+    `</div><div class="fgrid1">` + fl("gv", "Mostra", o(0, "Tutte le giocate", !S.gv) + o(1, "Solo mercati verificati", S.gv)) + `</div></div></details>` +
+    `<div id="gbody"><div class="card">Analizzo…</div></div>` + FOOT;
+  return h;
+}
+function giocBody(ctx) {
+  let all = gioPlays(ctx);
+  const nAll = all.length, nv = all.filter(p => p.ver).length;
+  if (!nAll) return empty("Nessuna giocata: in questo giorno non ci sono partite con dati sufficienti, oppure nessuna statistica si scosta abbastanza dalla media.");
+  if (S.gv) all = all.filter(p => p.ver);
+  const cnt = { hi: 0, mid: 0, lo: 0 }; all.forEach(p => cnt[grp(p)]++);
+  const cur = S.gg && cnt[S.gg] !== undefined ? S.gg : (cnt.hi ? "hi" : cnt.mid ? "mid" : "lo");
+  const list = all.filter(p => grp(p) === cur).sort((a, b) => (b.ver - a.ver) || (S.go === "t" ? Math.abs(b.vs) - Math.abs(a.vs) : b.p - a.p) || b.stars - a.stars);
+  S.plays = list.slice(0, S.gn);
+  let h = `<div class="foot" style="text-align:left;margin:0 0 8px">${dayLab(ctx.day)} · ${np(nAll, "giocata", "giocate")}, di cui ${nv} su mercati verificati. Prima le verificate, poi ${S.go === "t" ? "per tendenza" : "per probabilità"}.</div>`;
+  h += `<div class="seg g3">${[["hi", "Solide", "4-5 ★"], ["mid", "Medie", "3 ★"], ["lo", "Incerte", "0-2 ★"]].map(([k, l, s]) => `<button class="${cur === k ? "on" : ""}" data-act="gg" data-v="${k}">${l} ${cnt[k]}<small>${s}</small></button>`).join("")}</div>`;
+  h += S.plays.length ? S.plays.map(playHTML).join("") : empty("Nessuna giocata in questo gruppo con questi filtri.");
+  if (list.length > S.gn) h += `<button class="btn sec" data-act="gmore">Mostra altre (${list.length - S.gn})</button>`;
+  return h;
+}
+let gTok = 0;
+function fillGiocate() {
+  const box = $("#gbody");
+  if (!box || S.tab !== "matchup" || S.mv === "s" || !S.gctx) return;
+  const tok = ++gTok, ctx = S.gctx, todo = ctx.use.filter(n => gioNeeds(n, ctx.day));
+  if (!todo.length) { box.innerHTML = giocBody(ctx); return; }
+  let k = 0;
+  const step = () => {
+    const b = $("#gbody");
+    if (tok !== gTok || !b || S.tab !== "matchup") return;
+    if (k >= todo.length) { b.innerHTML = giocBody(ctx); return; }
+    b.innerHTML = `<div class="card">Analizzo… ${esc(todo[k])} (${k + 1}/${todo.length})</div>`;
+    setTimeout(() => { if (tok !== gTok) return; try { gioPrep(todo[k], ctx.day); } catch (e) { console.error(e); } k++; step(); }, 30);
+  };
+  step();
+}
 function viewMatchup() {
+  const sw = `<div class="seg"><button class="${S.mv === "s" ? "" : "on"}" data-act="mv" data-v="g">Giocate</button><button class="${S.mv === "s" ? "on" : ""}" data-act="mv" data-v="s">Per statistica</button></div>`;
+  return sw + (S.mv === "s" ? viewPerStat() : viewGiocate());
+}
+
+// ---------- Per statistica (elenco delle tendenze di un solo mercato) ----------
+function viewPerStat() {
   const cc = C(), f = getFit(S.mk);
   let h = chips("mkM");
   if (!cc.c.fx.length) return h + empty("Nessuna partita in calendario.") + FOOT;
@@ -685,20 +961,46 @@ function btHTML(r) {
   const list = checks.map(([o, t]) => `<div>${o ? '<span class="good">✓</span>' : '<span class="bad">✗</span>'} ${t}</div>`).join("");
   return `<div class="big" style="grid-template-columns:1fr 1fr 1fr"><div><span>Partite testate</span><b>${r.n}</b></div><div><span>Errore medio</span><b>${f2(r.maeModel)}</b><small class="${dM < 0 ? "good" : "bad"}">${sg(dM, 2)} vs base</small></div><div><span>Log-loss</span><b>${r.llModel.toFixed(3).replace(".", ",")}</b><small class="${dL < 0 ? "good" : "bad"}">${sg(dL, 3)} vs base</small></div></div>` +
     `<div class="card"><table><tr><th class="l">Prob. prevista</th><th>Partite</th><th>Prevista</th><th>Reale</th><th>Scarto</th></tr>${r.calib.map(c => `<tr><td class="l">${c.label}</td><td>${c.n}</td><td>${pc(c.pred)}</td><td>${pc(c.real)}</td><td>${sg((c.pred - c.real) * 100)}pt</td></tr>`).join("")}</table><div class="foot" style="text-align:left;margin:8px 0 0">Le fasce con meno di 30 partite non contano nel verdetto. Una fascia è sballata solo se lo scarto supera 5 punti e due volte il margine casuale.<br>Totali reali rispetto alle previsioni: ${sg(r.bias * 100, 1)}% · livello stagione attuale rispetto alla precedente: ×${f2(r.beta || 1)}.</div></div>` +
-    `<div class="card" style="border-color:var(${ok ? "--good" : "--warn"})"><b class="${ok ? "good" : ""}" style="${ok ? "" : "color:var(--warn)"}">${ok ? "Affidabile su questi dati" : "NON ancora affidabile"}</b>${list}<div class="foot" style="text-align:left;margin:8px 0 0">Il test confronta le previsioni con i risultati veri, non con le quote dei bookmaker: un mercato verificato è calibrato, non è per forza redditizio.</div></div>`;
+    `<div class="card" style="border-color:var(${ok ? "--good" : "--warn"})"><b class="${ok ? "good" : ""}" style="${ok ? "" : "color:var(--warn)"}">${ok ? "Affidabile su questi dati" : "NON ancora affidabile"}</b>${list}<div class="foot" style="text-align:left;margin:8px 0 0">Il test confronta le previsioni con i risultati veri, non con le quote dei bookmaker: un mercato verificato è calibrato, non è per forza redditizio.</div></div>` + scopeTable(r);
 }
-function relBanner(f) {
-  const b = f && f.bt;
-  if (!b) return `<button class="rel nd" data-act="gotest"><b style="color:var(--warn)">? Non verificabile</b> · dati insufficienti per provare questo mercato sul passato. <small>Non usarlo per decidere.</small></button>`;
+function relBanner(f, sc = "T") {
+  const b = scBt(f, sc), nm = sc === "T" ? "" : " · " + SCN[sc].toLowerCase();
+  if (!b) return `<button class="rel nd" data-act="gotest"><b style="color:var(--warn)">? Non verificabile${nm}</b> · dati insufficienti per provare questo mercato sul passato. <small>Non usarlo per decidere.</small></button>`;
   const { checks, ok } = btChecks(b), dv = devOf(b);
-  if (ok) return `<button class="rel ok" data-act="gotest"><b class="good">✓ Verificato</b> su ${b.n} partite passate di questo campionato · scarto massimo di calibrazione ${f1(dv)} pt. <small>Tocca per i dettagli.</small></button>`;
+  if (ok) return `<button class="rel ok" data-act="gotest"><b class="good">✓ Verificato${nm}</b> su ${b.n} partite passate di questo campionato · scarto massimo di calibrazione ${f1(dv)} pt. <small>Tocca per i dettagli.</small></button>`;
   const why = [];
   if (!checks[0][0]) why.push(`solo ${b.n} partite testate (ne servono 200)`);
   if (!checks[1][0] || !checks[2][0]) why.push("non batte la previsione banale in modo netto");
   if (!checks[3][0]) why.push(dv == null ? "calibrazione non valutabile" : `probabilità sballate fino a ${f1(dv)} pt oltre il margine casuale`);
-  return `<button class="rel no" data-act="gotest"><b style="color:var(--warn)">✗ Non verificato</b> · ${why.join("; ")}. <small>Il valore qui sotto è solo indicativo: non usarlo per puntare. Tocca per i dettagli.</small></button>`;
+  return `<button class="rel no" data-act="gotest"><b style="color:var(--warn)">✗ Non verificato${nm}</b> · ${why.join("; ")}. <small>Il valore qui sotto è solo indicativo: non usarlo per puntare. Tocca per i dettagli.</small></button>`;
 }
 const devOf = r => { const big = r.calib.filter(c => c.n >= 30); return big.length ? Math.max(...big.map(c => Math.abs(c.pred - c.real))) * 100 : null; };
+const SCN = { T: "Totale", H: "Casa", A: "Ospite" };
+const scBt = (f, sc) => !f || !f.bt ? null : sc === "T" ? f.bt : (f.bt.sc && f.bt.sc[sc]) || null;
+// la probabilità di una linea lontana dalla centrale è calibrata? (fasce di probabilità Over, ricavate dal backtest) -> true | false | null (poche prove)
+function ladOk(f, sc, pOver) {
+  const L = f && f.bt && f.bt.lad && f.bt.lad[sc];
+  if (!L) return null;
+  let b = 0; while (b < LADE.length - 2 && pOver > LADE[b + 1]) b++;
+  const x = L[b];
+  if (!x || x.n < 30) return null;
+  const pred = x.pred / x.n, real = x.real / x.n, d = Math.abs(pred - real) * 100, se = Math.sqrt(pred * (1 - pred) / x.n) * 100;
+  return !(d > 5 && d > 2 * se);
+}
+// una giocata è "verificata" solo se l'ambito (Totale, Casa o Ospite) ha superato la prova sul passato E la fascia di probabilità è calibrata
+function verOf(f, sc, pOver) {
+  const b = scBt(f, sc);
+  if (!b) return { ok: false, why: "Mercato non verificabile (dati insufficienti)" };
+  if (!btChecks(b).ok) return { ok: false, why: "Mercato non verificato per questo ambito" };
+  const l = ladOk(f, sc, pOver);
+  if (l === true) return { ok: true, why: "" };
+  return { ok: false, why: l === false ? "Probabilità non confermata a questa distanza dalla media" : "Poche prove a questa distanza dalla media" };
+}
+function scopeTable(r) {
+  if (!r.sc) return "";
+  const row = ([l, b]) => b ? `<tr><td class="l">${l}</td><td>${b.n}</td><td class="${b.llModel < b.llBase ? "good" : "bad"}">${sg(b.llModel - b.llBase, 3)}</td><td>${f1(b.z)}</td><td>${devOf(b) == null ? "–" : f1(devOf(b)) + "pt"}</td><td>${btChecks(b).ok ? '<span class="good">✓</span>' : '<span class="bad">✗</span>'}</td></tr>` : `<tr><td class="l">${l}</td><td colspan="5" class="mut">n/d</td></tr>`;
+  return `<div class="card"><label>Totale, Casa e Ospite · stessa prova</label><table><tr><th class="l">Ambito</th><th>Partite</th><th>Log-loss</th><th>z</th><th>Scarto</th><th>Esito</th></tr>${[["Totale", r], ["Casa", r.sc.H], ["Ospite", r.sc.A]].map(row).join("")}</table><div class="foot" style="text-align:left;margin:8px 0 0">La scheda Giocate usa questi verdetti: una giocata su Casa o Ospite è «verificata» solo se supera la prova per quell'ambito. Log-loss: differenza dalla base banale (negativa = meglio).</div></div>`;
+}
 function allCell(r, why) {
   if (!r) return '<span class="mut">n/d</span>';
   const dv = devOf(r), c = btChecks(r).checks, w = [];
@@ -756,9 +1058,12 @@ function logAdd(side) {
   if (Math.abs(c.line * 2 - Math.round(c.line * 2)) > 1e-9) return "Linea non supportata";
   const e = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), t0: todayIdx(), comp: S.comp, home: c.home, away: c.away, day: c.day,
               mk: S.mk, sc: S.scope, line: c.line, side, q, p, pu: c.P.push, ev: p * q + c.P.push - 1, ver: !!c.vf, sus: !!c.sus, ref: c.ref || "" };
+  return logPush(e);
+}
+function logPush(e) {
   const l = logGet(), old = l.find(x => !x.res && logKey(x) === logKey(e));
   const bad = "Salvataggio non riuscito: esci dalla navigazione privata";
-  if (old) { Object.assign(old, { q, p, pu: e.pu, ev: e.ev, ver: e.ver, sus: e.sus, t: e.t }); return logSet(l) ? "✓ Quota aggiornata" : bad; }
+  if (old) { Object.assign(old, { q: e.q, p: e.p, pu: e.pu, ev: e.ev, ver: e.ver, sus: e.sus, t: e.t }); return logSet(l) ? "✓ Quota aggiornata" : bad; }
   l.push(e); return logSet(l) ? "✓ Registrata" : bad;
 }
 function shareFile(txt, name, say) {
@@ -837,6 +1142,7 @@ function render() {
   $("#main").innerHTML = h;
   document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
   if (S.tab === "analisi" && cc.avail.length) fillAnalisi();
+  if (S.tab === "matchup" && cc.avail.length) fillGiocate();
   window.scrollTo(0, y);
   if (S.tab !== "test" && cc.avail.length) warm();
 }
@@ -876,6 +1182,20 @@ document.addEventListener("click", e => {
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => show(true), () => show(false)); else show(false);
   } else if (a === "export") shareFile(JSON.stringify(S.data), "matchlab-dati-" + new Date().toISOString().slice(0, 10) + ".json", x => { t.textContent = x; });
   else if (a === "tv") { S.tv = v; render(); window.scrollTo(0, 0); }
+  else if (a === "mv") { S.mv = v; LS.set("mv", v); render(); window.scrollTo(0, 0); }
+  else if (a === "gg") { S.gg = v; S.gn = 30; render(); }
+  else if (a === "gmore") { S.gn += 30; render(); }
+  else if (a === "plog") { const c = t.closest(".pl"); if (c) t.textContent = logPlay(c); }
+  else if (a === "gopen") {
+    const pl = S.plays[+t.dataset.k], c = t.closest(".pl");
+    if (!pl) return;
+    const r = c ? pqCalc(c, pl) : null;
+    if (S.comp !== pl.comp) { S.comp = pl.comp; LS.set("comp", S.comp); $("#comp").value = S.comp; S.day = null; S.home = S.away = S.team = null; S.ref = ""; }
+    S.sel = pl.i; S.mk = pl.mk; LS.set("mk", S.mk); S.scope = pl.sc; S.inp = { T: {}, H: {}, A: {} };
+    const I = S.inp[pl.sc]; I.line = r ? String(r.line).replace(".", ",") : f1(pl.line);
+    if (r && r.q > 1) I[pl.side === "O" ? "qo" : "qu"] = String(r.q).replace(".", ",");
+    S.tab = "analisi"; LS.set("tab", S.tab); render(); window.scrollTo(0, 0);
+  }
   else if (a === "logadd") { t.textContent = logAdd(v); }
   else if (a === "logdel") { logSet(logGet().filter(e => e.id !== v)); render(); }
   else if (a === "logexport") shareFile(JSON.stringify(logGet()), "matchlab-registro-" + new Date().toISOString().slice(0, 10) + ".json", x => { t.textContent = x; });
@@ -902,6 +1222,13 @@ document.addEventListener("change", e => {
     return;
   }
   if (on === "day") S.day = +t.value;
+  else if (on === "gc") { S.gc = t.value; S.gd = null; S.gn = 30; }
+  else if (on === "gd") { S.gd = +t.value; S.gn = 30; }
+  else if (on === "gm") { S.gm = +t.value; S.gn = 30; }
+  else if (on === "gt") { S.gt = +t.value; S.gn = 30; }
+  else if (on === "gs") { S.gs = t.value; S.gn = 30; }
+  else if (on === "go") { S.go = t.value; S.gn = 30; }
+  else if (on === "gv") { S.gv = t.value === "1"; S.gn = 30; }
   else if (on === "sel") { S.sel = t.value === "m" ? "m" : +t.value; S.inp = { T: {}, H: {}, A: {} }; }
   else if (on === "home") { S.home = t.value; S.inp = { T: {}, H: {}, A: {} }; }
   else if (on === "away") { S.away = t.value; S.inp = { T: {}, H: {}, A: {} }; }
@@ -913,11 +1240,12 @@ document.addEventListener("change", e => {
 document.addEventListener("input", e => {
   const t = e.target;
   if (t.dataset.inp) { S.inp[S.scope][t.dataset.inp] = t.value; fillRes(); }
+  else if (t.dataset.pq) { const c = t.closest(".pl"); if (c) pqShow(c); }
   else if (t.dataset.on === "half") t.previousElementSibling.textContent = t.previousElementSibling.textContent.replace(/emivita \d+/, "emivita " + t.value);
 });
 $("#comp").addEventListener("change", e => {
   S.comp = e.target.value; LS.set("comp", S.comp);
-  S.day = null; S.sel = null; S.home = S.away = S.team = null; S.ref = ""; S.inp = { T: {}, H: {}, A: {} };
+  S.day = null; S.sel = null; S.home = S.away = S.team = null; S.ref = ""; S.inp = { T: {}, H: {}, A: {} }; S.gc = null; S.gd = null; S.gn = 30;
   render(); window.scrollTo(0, 0);
 });
 
